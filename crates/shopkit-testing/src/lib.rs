@@ -422,7 +422,20 @@ async fn graphql_endpoint(
         return (StatusCode::UNAUTHORIZED, "[API] Invalid API key or access token").into_response();
     }
     *inner.last_variables.lock().unwrap() = body.get("variables").cloned();
-    let throttled = inner.throttle_next.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok();
+    // A compare-exchange loop rather than `fetch_update`, which newer Rust deprecates
+    // in favour of `try_update` (not available on our MSRV).
+    let throttled = {
+        let mut current = inner.throttle_next.load(Ordering::SeqCst);
+        loop {
+            if current == 0 {
+                break false;
+            }
+            match inner.throttle_next.compare_exchange(current, current - 1, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => break true,
+                Err(actual) => current = actual,
+            }
+        }
+    };
     if throttled {
         return axum::Json(json!({
             "errors": [{ "message": "Throttled", "extensions": { "code": "THROTTLED" } }],

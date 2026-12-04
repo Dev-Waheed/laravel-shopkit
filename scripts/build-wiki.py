@@ -106,7 +106,7 @@ def main() -> None:
         note = f"\n\n---\n<sub>This page is generated from [`docs/{source}`](https://github.com/{args.repo}/blob/{args.branch}/docs/{source}). Edit it there.</sub>\n"
         (WIKI / f"{name}.md").write_text(text.rstrip() + note)
 
-    lines = [f"![ShopKit](https://raw.githubusercontent.com/{args.repo}/{args.branch}/assets/logo.png)", ""]
+    lines = [f'<p align="center"><a href="https://github.com/{args.repo}"><img src="https://raw.githubusercontent.com/{args.repo}/{args.branch}/assets/logo.png" width="72" alt="ShopKit"></a></p>', ""]
     for section, pages in SIDEBAR:
         lines.append(f"**{section}**")
         lines.append("")

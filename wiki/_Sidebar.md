@@ -1,4 +1,4 @@
-![ShopKit](https://raw.githubusercontent.com/Dev-Waheed/laravel-shopkit/main/assets/logo.png)
+<p align="center"><a href="https://github.com/Dev-Waheed/laravel-shopkit"><img src="https://raw.githubusercontent.com/Dev-Waheed/laravel-shopkit/main/assets/logo.png" width="72" alt="ShopKit"></a></p>
 
 **Start here**
 
