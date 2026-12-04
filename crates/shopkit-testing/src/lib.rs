@@ -1,0 +1,482 @@
+//! # ShopKit testing helpers
+//!
+//! - [`FakeShopify`]: an in-process HTTP server that plays Shopify's token endpoint and
+//!   GraphQL Admin API, with counters and switches for refresh races, throttling and
+//!   expired tokens.
+//! - [`mint_session_token`], [`signed_webhook`], [`signed_proxy_query`] and
+//!   [`signed_oauth_query`]: build signed inputs for your own tests.
+//!
+//! Nothing here talks to the real Shopify.
+
+#![allow(clippy::unwrap_used)]
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::Router;
+use axum::extract::{Form, Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use serde_json::{Value, json};
+use shopkit_core::config::AppConfig;
+use shopkit_core::secret::Secret;
+use shopkit_core::session_token::sign_hs256;
+use shopkit_core::signatures::{sign_app_proxy, sign_oauth_query, sign_webhook};
+use url::Url;
+
+/// The client ID every helper uses unless told otherwise.
+pub const CLIENT_ID: &str = "test-client-id";
+/// The client secret every helper uses unless told otherwise.
+pub const CLIENT_SECRET: &str = "test-client-secret";
+/// A second app's client ID, for per-shop app tests.
+pub const SECOND_CLIENT_ID: &str = "second-client-id";
+/// A second app's client secret.
+pub const SECOND_CLIENT_SECRET: &str = "second-client-secret";
+
+/// Builds a checkout, customer account or POS extension token: `dest` is a bare host,
+/// there is no `iss`, and `sub` is the customer's GID when given.
+pub fn mint_extension_token(shop: &str, customer_gid: Option<&str>, now: i64, ttl_secs: i64) -> String {
+    let mut claims = json!({
+        "dest": shop,
+        "aud": CLIENT_ID,
+        "exp": now + ttl_secs,
+        "nbf": now - 1,
+        "iat": now - 1,
+        "jti": format!("ext-{now}"),
+    });
+    if let Some(sub) = customer_gid {
+        claims["sub"] = json!(sub);
+    }
+    sign_hs256(&claims, CLIENT_SECRET)
+}
+
+/// Builds a POS UI extension token, as `shopify.session.getSessionToken()` returns it: a
+/// Shopify OpenID Connect ID token for the logged-in user (same shape as an admin token).
+pub fn mint_pos_token(shop: &str, user_id: &str, now: i64, ttl_secs: i64) -> String {
+    mint_session_token(shop, user_id, now, ttl_secs)
+}
+
+/// The headers and body of a signed Shopify Flow action request.
+pub fn signed_flow_action(
+    shop: &str,
+    handle: &str,
+    run_id: &str,
+    properties: &Value,
+) -> (Vec<(String, String)>, Vec<u8>) {
+    let body = json!({
+        "shop_id": 1,
+        "shopify_domain": shop,
+        "action_run_id": run_id,
+        "handle": handle,
+        "properties": properties,
+    })
+    .to_string()
+    .into_bytes();
+    let hmac = sign_webhook(&Secret::new(CLIENT_SECRET), &body);
+    (vec![("X-Shopify-Hmac-Sha256".to_owned(), hmac), ("Content-Type".to_owned(), "application/json".to_owned())], body)
+}
+
+/// Builds a signed session token for `shop`, as App Bridge would.
+pub fn mint_session_token(shop: &str, user_id: &str, now: i64, ttl_secs: i64) -> String {
+    mint_session_token_with(CLIENT_ID, CLIENT_SECRET, shop, user_id, now, ttl_secs)
+}
+
+/// [`mint_session_token`] with explicit credentials.
+pub fn mint_session_token_with(
+    client_id: &str,
+    secret: &str,
+    shop: &str,
+    user_id: &str,
+    now: i64,
+    ttl_secs: i64,
+) -> String {
+    sign_hs256(
+        &json!({
+            "iss": format!("https://{shop}/admin"),
+            "dest": format!("https://{shop}"),
+            "aud": client_id,
+            "sub": user_id,
+            "exp": now + ttl_secs,
+            "nbf": now - 1,
+            "iat": now - 1,
+            "jti": format!("jti-{now}-{user_id}"),
+            "sid": format!("sid-{user_id}"),
+        }),
+        secret,
+    )
+}
+
+/// The headers and body of a signed webhook delivery.
+pub fn signed_webhook(topic: &str, shop: &str, webhook_id: &str, body: &Value) -> (Vec<(String, String)>, Vec<u8>) {
+    let bytes = body.to_string().into_bytes();
+    let hmac = sign_webhook(&Secret::new(CLIENT_SECRET), &bytes);
+    let headers = vec![
+        ("X-Shopify-Hmac-Sha256".to_owned(), hmac),
+        ("X-Shopify-Topic".to_owned(), topic.to_owned()),
+        ("X-Shopify-Shop-Domain".to_owned(), shop.to_owned()),
+        ("X-Shopify-Webhook-Id".to_owned(), webhook_id.to_owned()),
+        ("X-Shopify-Event-Id".to_owned(), format!("event-{webhook_id}")),
+        ("X-Shopify-API-Version".to_owned(), "2026-10".to_owned()),
+        ("X-Shopify-Triggered-At".to_owned(), "2026-12-03T10:00:00Z".to_owned()),
+        ("Content-Type".to_owned(), "application/json".to_owned()),
+    ];
+    (headers, bytes)
+}
+
+fn encode(params: &[(String, String)]) -> String {
+    url::form_urlencoded::Serializer::new(String::new()).extend_pairs(params).finish()
+}
+
+/// A signed app proxy query string for `shop` at `timestamp`.
+pub fn signed_proxy_query(shop: &str, timestamp: i64, extra: &[(&str, &str)]) -> String {
+    let mut params: Vec<(String, String)> = vec![
+        ("shop".into(), shop.into()),
+        ("path_prefix".into(), "/apps/shopkit".into()),
+        ("timestamp".into(), timestamp.to_string()),
+    ];
+    params.extend(extra.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())));
+    let signature = sign_app_proxy(&Secret::new(CLIENT_SECRET), &params);
+    params.push(("signature".into(), signature));
+    encode(&params)
+}
+
+/// A signed OAuth redirect query string for `shop` at `timestamp`.
+pub fn signed_oauth_query(shop: &str, timestamp: i64, extra: &[(&str, &str)]) -> String {
+    let mut params: Vec<(String, String)> =
+        vec![("shop".into(), shop.into()), ("timestamp".into(), timestamp.to_string())];
+    params.extend(extra.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())));
+    let hmac = sign_oauth_query(&Secret::new(CLIENT_SECRET), &params);
+    params.push(("hmac".into(), hmac));
+    encode(&params)
+}
+
+type Responder = Arc<dyn Fn(&str, &Value) -> Value + Send + Sync>;
+
+/// A REST request seen by [`FakeShopify`].
+#[derive(Debug, Clone)]
+pub struct RestCall {
+    /// HTTP method.
+    pub method: String,
+    /// Shop domain.
+    pub shop: String,
+    /// Path after `/admin/api/<version>/`, without `.json`.
+    pub path: String,
+    /// Query parameters.
+    pub query: HashMap<String, String>,
+    /// JSON body.
+    pub body: Value,
+}
+
+/// What [`FakeShopify`] answers to a REST call: status, body and an optional `Link` header.
+pub type RestReply = (u16, Value, Option<String>);
+
+type RestResponder = Arc<dyn Fn(&RestCall) -> RestReply + Send + Sync>;
+
+#[derive(Default)]
+struct ShopState {
+    access_token: Option<String>,
+    refresh_token: Option<String>,
+    access_valid: bool,
+    issued: usize,
+}
+
+struct Inner {
+    shops: Mutex<HashMap<String, ShopState>>,
+    exchanges: AtomicUsize,
+    refreshes: AtomicUsize,
+    graphql_calls: AtomicUsize,
+    throttle_next: AtomicUsize,
+    refresh_delay_ms: AtomicUsize,
+    responder: Mutex<Responder>,
+    rest_responder: Mutex<RestResponder>,
+    rest_calls: Mutex<Vec<RestCall>>,
+    last_variables: Mutex<Option<Value>>,
+}
+
+/// A fake Shopify for tests. Every shop is served from one base URL; ShopKit sends
+/// the shop in the `x-shopkit-shop` header when `AppConfig::shop_base_override` is set.
+#[derive(Clone)]
+pub struct FakeShopify {
+    inner: Arc<Inner>,
+    base: Url,
+}
+
+impl std::fmt::Debug for FakeShopify {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FakeShopify").field("base", &self.base.as_str()).finish()
+    }
+}
+
+impl FakeShopify {
+    /// Starts the server on a random local port.
+    pub async fn start() -> Self {
+        let inner = Arc::new(Inner {
+            shops: Mutex::default(),
+            exchanges: AtomicUsize::new(0),
+            refreshes: AtomicUsize::new(0),
+            graphql_calls: AtomicUsize::new(0),
+            throttle_next: AtomicUsize::new(0),
+            refresh_delay_ms: AtomicUsize::new(20),
+            responder: Mutex::new(Arc::new(|shop, _| json!({ "shop": { "myshopifyDomain": shop } }))),
+            rest_responder: Mutex::new(Arc::new(|call| (200, json!({ "shop": { "domain": call.shop } }), None))),
+            rest_calls: Mutex::default(),
+            last_variables: Mutex::default(),
+        });
+        let app = Router::new()
+            .route("/admin/oauth/access_token", post(token_endpoint))
+            .route("/admin/api/{version}/graphql.json", post(graphql_endpoint))
+            .route("/admin/api/{version}/{*path}", axum::routing::any(rest_endpoint))
+            .with_state(inner.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.ok();
+        });
+        Self { inner, base: Url::parse(&format!("http://{address}")).unwrap() }
+    }
+
+    /// The server's base URL.
+    pub fn base_url(&self) -> &Url {
+        &self.base
+    }
+
+    /// An [`AppConfig`] pointed at this server, using [`CLIENT_ID`] and [`CLIENT_SECRET`].
+    pub fn app_config(&self) -> AppConfig {
+        let mut config = AppConfig::new(CLIENT_ID, CLIENT_SECRET, Url::parse("https://app.example").unwrap());
+        config.shop_base_override = Some(self.base.clone());
+        config
+    }
+
+    /// Number of token exchanges served.
+    pub fn exchanges(&self) -> usize {
+        self.inner.exchanges.load(Ordering::SeqCst)
+    }
+
+    /// Number of refreshes served (successful or not).
+    pub fn refreshes(&self) -> usize {
+        self.inner.refreshes.load(Ordering::SeqCst)
+    }
+
+    /// Number of GraphQL requests served.
+    pub fn graphql_calls(&self) -> usize {
+        self.inner.graphql_calls.load(Ordering::SeqCst)
+    }
+
+    /// The variables of the last GraphQL request.
+    pub fn last_variables(&self) -> Option<Value> {
+        self.inner.last_variables.lock().unwrap().clone()
+    }
+
+    /// Makes the next `n` GraphQL requests fail with `THROTTLED`.
+    pub fn throttle_next(&self, n: usize) {
+        self.inner.throttle_next.store(n, Ordering::SeqCst);
+    }
+
+    /// Makes the shop's current access token invalid, so the next GraphQL call gets 401.
+    pub fn revoke_access_token(&self, shop: &str) {
+        if let Some(state) = self.inner.shops.lock().unwrap().get_mut(shop) {
+            state.access_valid = false;
+        }
+    }
+
+    /// The access token Shopify currently accepts for a shop.
+    pub fn current_access_token(&self, shop: &str) -> Option<String> {
+        self.inner.shops.lock().unwrap().get(shop).and_then(|s| s.access_token.clone())
+    }
+
+    /// Issues a legacy non-expiring offline token for a shop, as an app installed before
+    /// expiring tokens would have. Returns the token.
+    pub fn seed_legacy_token(&self, shop: &str) -> String {
+        issue(&self.inner, shop, false)["access_token"].as_str().unwrap().to_owned()
+    }
+
+    /// Sets how GraphQL `data` is produced from `(shop, request body)`.
+    pub fn respond_with(&self, responder: impl Fn(&str, &Value) -> Value + Send + Sync + 'static) {
+        *self.inner.responder.lock().unwrap() = Arc::new(responder);
+    }
+
+    /// Sets how REST calls are answered.
+    pub fn respond_rest_with(&self, responder: impl Fn(&RestCall) -> RestReply + Send + Sync + 'static) {
+        *self.inner.rest_responder.lock().unwrap() = Arc::new(responder);
+    }
+
+    /// Every REST call received so far.
+    pub fn rest_calls(&self) -> Vec<RestCall> {
+        self.inner.rest_calls.lock().unwrap().clone()
+    }
+
+    /// Delay added to every refresh, to widen race windows in tests.
+    pub fn set_refresh_delay(&self, delay: Duration) {
+        self.inner.refresh_delay_ms.store(delay.as_millis() as usize, Ordering::SeqCst);
+    }
+}
+
+fn error(status: StatusCode, code: &str) -> Response {
+    (status, axum::Json(json!({ "error": code }))).into_response()
+}
+
+fn issue(inner: &Inner, shop: &str, expiring: bool) -> Value {
+    let mut shops = inner.shops.lock().unwrap();
+    let state = shops.entry(shop.to_owned()).or_default();
+    state.issued += 1;
+    let access = format!("shpat_{}_{}", shop.split('.').next().unwrap_or("x"), state.issued);
+    state.access_token = Some(access.clone());
+    state.access_valid = true;
+    if expiring {
+        let refresh = format!("shprt_{}_{}", shop.split('.').next().unwrap_or("x"), state.issued);
+        state.refresh_token = Some(refresh.clone());
+        json!({
+            "access_token": access,
+            "scope": "read_products,write_products",
+            "expires_in": 3600,
+            "refresh_token": refresh,
+            "refresh_token_expires_in": 7_776_000,
+        })
+    } else {
+        state.refresh_token = None;
+        json!({ "access_token": access, "scope": "read_products,write_products" })
+    }
+}
+
+async fn token_endpoint(
+    State(inner): State<Arc<Inner>>,
+    headers: HeaderMap,
+    Form(form): Form<HashMap<String, String>>,
+) -> Response {
+    let shop = headers.get("x-shopkit-shop").and_then(|v| v.to_str().ok()).unwrap_or_default().to_owned();
+    let credentials = (form.get("client_id").map(String::as_str), form.get("client_secret").map(String::as_str));
+    if credentials != (Some(CLIENT_ID), Some(CLIENT_SECRET))
+        && credentials != (Some(SECOND_CLIENT_ID), Some(SECOND_CLIENT_SECRET))
+    {
+        return error(StatusCode::UNAUTHORIZED, "invalid_client");
+    }
+    let expiring = form.get("expiring").map(String::as_str) == Some("1");
+    match form.get("grant_type").map(String::as_str) {
+        Some("urn:ietf:params:oauth:grant-type:token-exchange") => {
+            inner.exchanges.fetch_add(1, Ordering::SeqCst);
+            let subject = form.get("subject_token").cloned().unwrap_or_default();
+            match form.get("subject_token_type").map(String::as_str) {
+                Some("urn:ietf:params:oauth:token-type:id_token") => {
+                    if subject == "stale" || subject.split('.').count() != 3 {
+                        return error(StatusCode::BAD_REQUEST, "invalid_subject_token");
+                    }
+                    if form.get("requested_token_type").map(String::as_str)
+                        == Some("urn:shopify:params:oauth:token-type:online-access-token")
+                    {
+                        return axum::Json(json!({
+                            "access_token": "shpua_online",
+                            "scope": "read_products",
+                            "expires_in": 86_400,
+                            "associated_user_scope": "read_products",
+                            "associated_user": { "id": 42, "email": "staff@example.com" },
+                        }))
+                        .into_response();
+                    }
+                    axum::Json(issue(&inner, &shop, expiring)).into_response()
+                }
+                Some("urn:shopify:params:oauth:token-type:offline-access-token") => {
+                    let current = inner.shops.lock().unwrap().get(&shop).and_then(|s| s.access_token.clone());
+                    if current.as_deref() != Some(subject.as_str()) {
+                        return error(StatusCode::BAD_REQUEST, "invalid_subject_token");
+                    }
+                    axum::Json(issue(&inner, &shop, true)).into_response()
+                }
+                _ => error(StatusCode::BAD_REQUEST, "invalid_request"),
+            }
+        }
+        Some("refresh_token") => {
+            inner.refreshes.fetch_add(1, Ordering::SeqCst);
+            let delay = inner.refresh_delay_ms.load(Ordering::SeqCst) as u64;
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+            let current = inner.shops.lock().unwrap().get(&shop).and_then(|s| s.refresh_token.clone());
+            if current.is_none() || current != form.get("refresh_token").cloned() {
+                return error(StatusCode::BAD_REQUEST, "invalid_grant");
+            }
+            axum::Json(issue(&inner, &shop, true)).into_response()
+        }
+        None if form.contains_key("code") => {
+            inner.exchanges.fetch_add(1, Ordering::SeqCst);
+            axum::Json(issue(&inner, &shop, expiring)).into_response()
+        }
+        _ => error(StatusCode::BAD_REQUEST, "unsupported_grant_type"),
+    }
+}
+
+async fn graphql_endpoint(
+    State(inner): State<Arc<Inner>>,
+    Path(_version): Path<String>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
+    inner.graphql_calls.fetch_add(1, Ordering::SeqCst);
+    let shop = headers.get("x-shopkit-shop").and_then(|v| v.to_str().ok()).unwrap_or_default().to_owned();
+    let token = headers.get("x-shopify-access-token").and_then(|v| v.to_str().ok()).unwrap_or_default();
+    let authorized = {
+        let shops = inner.shops.lock().unwrap();
+        shops.get(&shop).is_some_and(|s| s.access_valid && s.access_token.as_deref() == Some(token))
+    };
+    if !authorized {
+        return (StatusCode::UNAUTHORIZED, "[API] Invalid API key or access token").into_response();
+    }
+    *inner.last_variables.lock().unwrap() = body.get("variables").cloned();
+    let throttled = inner.throttle_next.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok();
+    if throttled {
+        return axum::Json(json!({
+            "errors": [{ "message": "Throttled", "extensions": { "code": "THROTTLED" } }],
+            "extensions": { "cost": {
+                "requestedQueryCost": 50,
+                "throttleStatus": { "maximumAvailable": 2000.0, "currentlyAvailable": 49.0, "restoreRate": 1000.0 }
+            }}
+        }))
+        .into_response();
+    }
+    let responder = inner.responder.lock().unwrap().clone();
+    axum::Json(json!({
+        "data": responder(&shop, &body),
+        "extensions": { "cost": {
+            "requestedQueryCost": 10,
+            "actualQueryCost": 10,
+            "throttleStatus": { "maximumAvailable": 2000.0, "currentlyAvailable": 1990.0, "restoreRate": 100.0 }
+        }}
+    }))
+    .into_response()
+}
+
+async fn rest_endpoint(
+    State(inner): State<Arc<Inner>>,
+    Path((_version, path)): Path<(String, String)>,
+    method: axum::http::Method,
+    axum::extract::Query(query): axum::extract::Query<HashMap<String, String>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let shop = headers.get("x-shopkit-shop").and_then(|v| v.to_str().ok()).unwrap_or_default().to_owned();
+    let token = headers.get("x-shopify-access-token").and_then(|v| v.to_str().ok()).unwrap_or_default();
+    let authorized = {
+        let shops = inner.shops.lock().unwrap();
+        shops.get(&shop).is_some_and(|s| s.access_valid && s.access_token.as_deref() == Some(token))
+    };
+    if !authorized {
+        return (StatusCode::UNAUTHORIZED, axum::Json(json!({ "errors": "[API] Invalid API key or access token" })))
+            .into_response();
+    }
+    let call = RestCall {
+        method: method.to_string(),
+        shop,
+        path: path.strip_suffix(".json").unwrap_or(&path).to_owned(),
+        query,
+        body: serde_json::from_slice(&body).unwrap_or(Value::Null),
+    };
+    inner.rest_calls.lock().unwrap().push(call.clone());
+    let responder = inner.rest_responder.lock().unwrap().clone();
+    let (status, body, link) = responder(&call);
+    let mut response = (StatusCode::from_u16(status).unwrap_or(StatusCode::OK), axum::Json(body)).into_response();
+    response.headers_mut().insert("x-shopify-shop-api-call-limit", axum::http::HeaderValue::from_static("1/40"));
+    if let Some(link) = link.and_then(|l| axum::http::HeaderValue::from_str(&l).ok()) {
+        response.headers_mut().insert("link", link);
+    }
+    response
+}

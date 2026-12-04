@@ -1,0 +1,47 @@
+[package]
+name = "laravel-shopkit"
+description = "Shopify app development in Rust for Laravel Rust: session-token auth, expiring tokens, webhooks, GraphQL and REST clients, billing and app proxy in one service provider."
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+include = ["src/**", "database/migrations/**", "build.rs", "Cargo.toml", "README.md"]
+
+[lib]
+name = "shopkit"
+
+[dependencies]
+laravel = { workspace = true, features = ["database"] }
+shopkit-core.workspace = true
+async-trait.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[features]
+default = []
+legacy-billing = ["shopkit-core/legacy-billing"]
+# Database drivers. Your application usually enables one on `laravel-rust` already;
+# these exist so the crate can be built on its own (docs.rs, CI).
+sqlite = ["laravel/database-sqlite"]
+postgres = ["laravel/database-postgres"]
+mysql = ["laravel/database-mysql"]
+
+[package.metadata.docs.rs]
+features = ["sqlite", "legacy-billing"]
+
+[dev-dependencies]
+laravel = { workspace = true, features = ["database-sqlite"] }
+shopkit-testing.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

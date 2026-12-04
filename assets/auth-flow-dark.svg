@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="606" viewBox="0 0 1000 606" role="img" aria-label="Embedded app: first load and API calls">
+<title>Embedded app: first load and API calls</title>
+<rect width="1000" height="606" rx="16" fill="#0D1117"/>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#9198A1"/></marker></defs>
+<text x="500.0" y="40" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="22" font-weight="800" fill="#F0F6FC">Embedded app: first load and API calls</text>
+<rect x="40.0" y="62" width="170" height="40" rx="10" fill="#151B23" stroke="#34D399" stroke-width="2"/>
+<text x="125.0" y="88" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#F0F6FC">Shopify admin</text>
+<line x1="125.0" y1="102" x2="125.0" y2="536" stroke="#3D444D" stroke-width="2" stroke-dasharray="4 4"/>
+<rect x="290.0" y="62" width="170" height="40" rx="10" fill="#151B23" stroke="#818CF8" stroke-width="2"/>
+<text x="375.0" y="88" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#F0F6FC">Browser (App Bridge)</text>
+<line x1="375.0" y1="102" x2="375.0" y2="536" stroke="#3D444D" stroke-width="2" stroke-dasharray="4 4"/>
+<rect x="540.0" y="62" width="170" height="40" rx="10" fill="#151B23" stroke="#2DD4BF" stroke-width="2"/>
+<text x="625.0" y="88" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#F0F6FC">ShopKit</text>
+<line x1="625.0" y1="102" x2="625.0" y2="536" stroke="#3D444D" stroke-width="2" stroke-dasharray="4 4"/>
+<rect x="790.0" y="62" width="170" height="40" rx="10" fill="#151B23" stroke="#34D399" stroke-width="2"/>
+<text x="875.0" y="88" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#F0F6FC">Shopify OAuth</text>
+<line x1="875.0" y1="102" x2="875.0" y2="536" stroke="#3D444D" stroke-width="2" stroke-dasharray="4 4"/>
+<line x1="125.0" y1="140" x2="369.0" y2="140" stroke="#9198A1" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="247" y="132" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#F0F6FC">loads app URL with id_token</text>
+<circle cx="109.0" cy="136" r="10" fill="#F0F6FC"/><text x="109.0" y="140" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#0D1117">1</text>
+<line x1="375.0" y1="192" x2="619.0" y2="192" stroke="#9198A1" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="497" y="184" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#F0F6FC">GET /?embedded=1&amp;id_token=…</text>
+<circle cx="359.0" cy="188" r="10" fill="#F0F6FC"/><text x="359.0" y="192" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#0D1117">2</text>
+<path d="M625.0,238 h60 v22 h-58" fill="none" stroke="#9198A1" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="695.0" y="254" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#F0F6FC">EmbeddedPage verifies the token</text>
+<circle cx="609.0" cy="240" r="10" fill="#F0F6FC"/><text x="609.0" y="244" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#0D1117">3</text>
+<line x1="625.0" y1="296" x2="869.0" y2="296" stroke="#9198A1" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="747" y="288" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#F0F6FC">token exchange (expiring=1)</text>
+<circle cx="609.0" cy="292" r="10" fill="#F0F6FC"/><text x="609.0" y="296" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#0D1117">4</text>
+<line x1="875.0" y1="348" x2="631.0" y2="348" stroke="#9198A1" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#arrow)"/>
+<text x="753" y="340" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#F0F6FC">offline token + refresh token</text>
+<circle cx="609.0" cy="344" r="10" fill="#F0F6FC"/><text x="609.0" y="348" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#0D1117">5</text>
+<line x1="625.0" y1="400" x2="381.0" y2="400" stroke="#9198A1" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#arrow)"/>
+<text x="503" y="392" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#F0F6FC">HTML shell (frame-ancestors)</text>
+<circle cx="359.0" cy="396" r="10" fill="#F0F6FC"/><text x="359.0" y="400" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#0D1117">6</text>
+<line x1="375.0" y1="452" x2="619.0" y2="452" stroke="#9198A1" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="497" y="444" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#F0F6FC">fetch /api/… with Bearer token</text>
+<circle cx="359.0" cy="448" r="10" fill="#F0F6FC"/><text x="359.0" y="452" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#0D1117">7</text>
+<line x1="625.0" y1="504" x2="381.0" y2="504" stroke="#9198A1" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#arrow)"/>
+<text x="503" y="496" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#F0F6FC">VerifiedShop → JSON</text>
+<circle cx="359.0" cy="500" r="10" fill="#F0F6FC"/><text x="359.0" y="504" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#0D1117">8</text>
+<text x="500.0" y="582" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#9198A1">A stale or missing token gets 401 + retry header (fetch) or the bounce page (page loads)</text>
+</svg>

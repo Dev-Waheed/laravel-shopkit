@@ -1,0 +1,256 @@
+//! Keeps every shop's offline token fresh, with at most one refresh per shop at a time.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use crate::clock::SharedClock;
+use crate::config::AppConfig;
+use crate::oauth::{ExchangeError, TokenClient};
+use crate::session_token::SessionClaims;
+use crate::shop::ShopDomain;
+use crate::tokens::{OfflineToken, OnlineToken, SaveOutcome, StoreError, TokenStore};
+
+/// Why a usable token could not be produced.
+#[derive(Debug, thiserror::Error)]
+pub enum TokenError {
+    /// The app has no token for this shop. It is not installed, or was uninstalled.
+    #[error("the app is not installed on {0}")]
+    NotInstalled(ShopDomain),
+    /// The refresh token expired or was rejected. A fresh token exchange from the
+    /// embedded app (with a new session token) will install a new token.
+    #[error("the refresh token for {0} can no longer be used; open the app in the Shopify admin to re-authorize")]
+    ReauthorizationRequired(ShopDomain),
+    /// The token endpoint failed.
+    #[error(transparent)]
+    Exchange(#[from] ExchangeError),
+    /// The store failed.
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+/// The result of making sure a shop has an offline token.
+#[derive(Debug, Clone)]
+pub struct Installed {
+    /// A token that is valid now.
+    pub token: OfflineToken,
+    /// True when this call created the shop's first token (a fresh install or reinstall).
+    pub newly_installed: bool,
+}
+
+/// Hands out fresh tokens.
+///
+/// Within one process, a per-shop async lock means only one refresh runs at a time.
+/// Across processes, saves are compare-and-swap on the token's version, so when two
+/// servers refresh at once, one save wins and the other server re-reads the winner.
+#[derive(Debug, Clone)]
+pub struct TokenManager {
+    config: Arc<AppConfig>,
+    store: Arc<dyn TokenStore>,
+    client: TokenClient,
+    clock: SharedClock,
+    locks: Arc<Mutex<HashMap<ShopDomain, Arc<tokio::sync::Mutex<()>>>>>,
+}
+
+impl TokenManager {
+    /// A manager over this store.
+    pub fn new(config: Arc<AppConfig>, store: Arc<dyn TokenStore>, client: TokenClient, clock: SharedClock) -> Self {
+        Self { config, store, client, clock, locks: Arc::default() }
+    }
+
+    /// The app settings.
+    pub fn config(&self) -> &AppConfig {
+        &self.config
+    }
+
+    /// The token store.
+    pub fn store(&self) -> &Arc<dyn TokenStore> {
+        &self.store
+    }
+
+    /// The clock.
+    pub fn now(&self) -> i64 {
+        self.clock.now()
+    }
+
+    fn lock_for(&self, shop: &ShopDomain) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.locks.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        locks.entry(shop.clone()).or_default().clone()
+    }
+
+    /// Makes sure the shop from a verified session token has a usable offline token,
+    /// running a token exchange when it has none (first load after install) or when its
+    /// refresh token can no longer be used.
+    ///
+    /// `session_token` must be the raw token that produced `claims`.
+    pub async fn ensure_installed(&self, claims: &SessionClaims, session_token: &str) -> Result<Installed, TokenError> {
+        let shop = &claims.shop;
+        match self.fresh_offline(shop).await {
+            // A legacy non-expiring token is upgraded by the exchange below.
+            Ok(token) if token.is_expiring() => return Ok(Installed { token, newly_installed: false }),
+            Ok(_) => {}
+            Err(TokenError::NotInstalled(_) | TokenError::ReauthorizationRequired(_)) => {}
+            Err(other) => return Err(other),
+        }
+
+        let lock = self.lock_for(shop);
+        let _guard = lock.lock().await;
+        // Another request may have finished the exchange while we waited.
+        let existing = self.store.offline(shop).await?;
+        if let Some(token) = &existing
+            && token.is_expiring()
+            && !token.needs_refresh(self.now(), self.config.refresh_skew_secs)
+        {
+            return Ok(Installed { token: token.clone(), newly_installed: false });
+        }
+        let token = self.client.exchange_offline(&self.config, shop, session_token, self.now()).await?;
+        let version = match self.store.save_offline(shop, &token, None).await? {
+            SaveOutcome::Saved(version) => version,
+            SaveOutcome::Conflict => return Err(StoreError::msg("unconditional save reported a conflict").into()),
+        };
+        Ok(Installed { token: OfflineToken { version, ..token }, newly_installed: existing.is_none() })
+    }
+
+    /// Finishes an authorization code grant install. The caller must already have checked
+    /// the redirect's `hmac`, `timestamp` and `state`. Always stores an expiring token.
+    pub async fn install_with_code(&self, shop: &ShopDomain, code: &str) -> Result<Installed, TokenError> {
+        let lock = self.lock_for(shop);
+        let _guard = lock.lock().await;
+        let existing = self.store.offline(shop).await?;
+        let token = self.client.authorization_code(&self.config, shop, code, self.now()).await?;
+        let version = match self.store.save_offline(shop, &token, None).await? {
+            SaveOutcome::Saved(version) => version,
+            SaveOutcome::Conflict => return Err(StoreError::msg("unconditional save reported a conflict").into()),
+        };
+        Ok(Installed { token: OfflineToken { version, ..token }, newly_installed: existing.is_none() })
+    }
+
+    /// The shop's offline token, refreshed first if it expires soon.
+    pub async fn fresh_offline(&self, shop: &ShopDomain) -> Result<OfflineToken, TokenError> {
+        let token = self.store.offline(shop).await?.ok_or_else(|| TokenError::NotInstalled(shop.clone()))?;
+        if self.store.is_pinned(shop) {
+            return Ok(token);
+        }
+        if !token.is_expiring() && self.config.auto_migrate_legacy {
+            match self.migrate_legacy(shop).await {
+                Ok(true) => {
+                    return self.store.offline(shop).await?.ok_or_else(|| TokenError::NotInstalled(shop.clone()));
+                }
+                Ok(false) => {}
+                Err(error) => tracing::warn!(%error, %shop, "automatic token migration failed; using the legacy token"),
+            }
+            return Ok(token);
+        }
+        if !token.needs_refresh(self.now(), self.config.refresh_skew_secs) {
+            return Ok(token);
+        }
+        self.refresh(shop, Some(token.version)).await
+    }
+
+    /// Refreshes the shop's token now if its refresh token expires within `within_secs`,
+    /// so shops that have not used the app for a while do not lose access. Returns
+    /// whether it refreshed. Pinned and legacy tokens are skipped.
+    pub async fn renew_if_dormant(&self, shop: &ShopDomain, within_secs: i64) -> Result<bool, TokenError> {
+        if self.store.is_pinned(shop) {
+            return Ok(false);
+        }
+        let token = self.store.offline(shop).await?.ok_or_else(|| TokenError::NotInstalled(shop.clone()))?;
+        let due = token.is_expiring()
+            && token.refresh_expires_at.is_some_and(|at| at - within_secs <= self.now())
+            && token.can_refresh(self.now());
+        if !due {
+            return Ok(false);
+        }
+        let lock = self.lock_for(shop);
+        let _guard = lock.lock().await;
+        let current = self.store.offline(shop).await?.ok_or_else(|| TokenError::NotInstalled(shop.clone()))?;
+        if current.version != token.version {
+            return Ok(false);
+        }
+        let Some(refresh_token) = &current.refresh_token else { return Ok(false) };
+        let fresh = self.client.refresh(&self.config, shop, refresh_token, self.now()).await?;
+        Ok(matches!(self.store.save_offline(shop, &fresh, Some(current.version)).await?, SaveOutcome::Saved(_)))
+    }
+
+    /// Refreshes the shop's token unless someone else already moved it past `seen_version`.
+    /// Used after Shopify answers 401 to a request made with version `seen_version`.
+    pub async fn refresh(&self, shop: &ShopDomain, seen_version: Option<i64>) -> Result<OfflineToken, TokenError> {
+        let lock = self.lock_for(shop);
+        let _guard = lock.lock().await;
+
+        let current = self.store.offline(shop).await?.ok_or_else(|| TokenError::NotInstalled(shop.clone()))?;
+        let now = self.now();
+        let already_refreshed = seen_version.is_some_and(|seen| current.version != seen);
+        if already_refreshed && !current.needs_refresh(now, self.config.refresh_skew_secs) {
+            return Ok(current);
+        }
+        if !current.is_expiring() || self.store.is_pinned(shop) {
+            // Legacy and pinned tokens cannot be refreshed.
+            return Ok(current);
+        }
+        if !current.can_refresh(now) {
+            return Err(TokenError::ReauthorizationRequired(shop.clone()));
+        }
+        let Some(refresh_token) = &current.refresh_token else {
+            return Err(TokenError::ReauthorizationRequired(shop.clone()));
+        };
+
+        let fresh = match self.client.refresh(&self.config, shop, refresh_token, now).await {
+            Ok(fresh) => fresh,
+            Err(ExchangeError::InvalidRefreshToken) => {
+                // Another server may have used this refresh token a moment ago.
+                if let Some(latest) = self.store.offline(shop).await?
+                    && latest.version != current.version
+                {
+                    return Ok(latest);
+                }
+                return Err(TokenError::ReauthorizationRequired(shop.clone()));
+            }
+            Err(other) => return Err(other.into()),
+        };
+        match self.store.save_offline(shop, &fresh, Some(current.version)).await? {
+            SaveOutcome::Saved(version) => Ok(OfflineToken { version, ..fresh }),
+            SaveOutcome::Conflict => {
+                self.store.offline(shop).await?.ok_or_else(|| TokenError::NotInstalled(shop.clone()))
+            }
+        }
+    }
+
+    /// Moves a shop from a legacy non-expiring token to an expiring one. Does nothing
+    /// for shops that already have an expiring token. Returns whether it migrated.
+    pub async fn migrate_legacy(&self, shop: &ShopDomain) -> Result<bool, TokenError> {
+        if self.store.is_pinned(shop) {
+            return Ok(false);
+        }
+        let lock = self.lock_for(shop);
+        let _guard = lock.lock().await;
+        let current = self.store.offline(shop).await?.ok_or_else(|| TokenError::NotInstalled(shop.clone()))?;
+        if current.is_expiring() {
+            return Ok(false);
+        }
+        let fresh = self.client.migrate_legacy(&self.config, shop, &current.access_token, self.now()).await?;
+        match self.store.save_offline(shop, &fresh, Some(current.version)).await? {
+            SaveOutcome::Saved(_) => Ok(true),
+            SaveOutcome::Conflict => Ok(false),
+        }
+    }
+
+    /// A staff member's online token, from the store or by token exchange.
+    pub async fn online(&self, claims: &SessionClaims, session_token: &str) -> Result<OnlineToken, TokenError> {
+        let shop = &claims.shop;
+        if let Some(user_id) = &claims.user_id
+            && let Some(token) = self.store.online(shop, user_id).await?
+            && token.expires_at - self.config.refresh_skew_secs > self.now()
+        {
+            return Ok(token);
+        }
+        let token = self.client.exchange_online(&self.config, shop, session_token, self.now()).await?;
+        self.store.save_online(shop, &token).await?;
+        Ok(token)
+    }
+
+    /// Forgets every token for a shop.
+    pub async fn forget(&self, shop: &ShopDomain) -> Result<(), TokenError> {
+        self.store.forget_shop(shop).await?;
+        Ok(())
+    }
+}

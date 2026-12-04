@@ -1,0 +1,1 @@
+ShopKit · MIT · [Changelog](https://github.com/Dev-Waheed/laravel-shopkit/blob/main/CHANGELOG.md) · [Report a vulnerability](https://github.com/Dev-Waheed/laravel-shopkit/security/advisories/new) · Not affiliated with Shopify Inc. or Laravel Holdings Inc.

@@ -1,0 +1,14 @@
+{
+  "description": "Known-answer vector from shopify.dev 'Authenticate app proxies'. Secret: hush.",
+  "secret": "hush",
+  "params": [
+    ["extra", "1"], ["extra", "2"],
+    ["shop", "shop-name.myshopify.com"],
+    ["logged_in_customer_id", "1"],
+    ["path_prefix", "/apps/awesome_reviews"],
+    ["timestamp", "1317327555"],
+    ["signature", "4c68c8624d737112c91818c11017d24d334b524cb5c2b8ba08daa056f7395ddb"]
+  ],
+  "signed_message": "extra=1,2logged_in_customer_id=1path_prefix=/apps/awesome_reviewsshop=shop-name.myshopify.comtimestamp=1317327555",
+  "valid": true
+}

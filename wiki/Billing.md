@@ -1,0 +1,165 @@
+# Billing
+
+ShopKit supports both ways Shopify apps charge merchants:
+
+| | Shopify App Pricing (default) | Billing API (`legacy-billing` feature) |
+| --- | --- | --- |
+| Where plans live | Partner Dashboard | Your code (`BillingPlan`) |
+| Who shows the plan page | Shopify | You, through a confirmation URL |
+| What ShopKit does | Checks the active subscription | Creates charges, verifies returns, records them |
+| Status | Shopify's recommended path for new apps | Legacy; an app on App Pricing cannot create these charges |
+
+## Gating routes with Shopify App Pricing
+
+Set up plans in the Partner Dashboard and set `SHOPIFY_APP_HANDLE`. Then require a plan:
+
+```rust
+use shopkit::billing::{PlanResponse, Subscribed, require_plan};
+
+/// Any active plan.
+pub async fn reports(paid: Subscribed) -> String {
+    format!("{} is on {}", paid.shop.shop(), paid.subscription.name)
+}
+
+/// A specific plan.
+pub async fn export(shop: VerifiedShop) -> Result<Json<Value>, Response> {
+    require_plan(&shop, &["Pro", "Enterprise"], PlanResponse::Json).await?;
+    // ...
+}
+```
+
+Without a matching plan:
+
+- `PlanResponse::Json` (and `Subscribed`) answers `402` with `{ "plan_url": ... }` and the `X-ShopKit-Plan-Url` header. Your frontend opens it with `open(planUrl, "_top")`.
+- `PlanResponse::Page` returns a page that opens the plan page in the top window, for full page loads.
+
+The plan page is `https://admin.shopify.com/store/<store>/charges/<app handle>/pricing_plans`.
+
+Plan checks ask Shopify each time (`currentAppInstallation.activeSubscriptions`), so they are always current. Only `ACTIVE` subscriptions count; `FROZEN`, `PENDING`, `CANCELLED`, `DECLINED` and `EXPIRED` do not. Test subscriptions are refused unless `SHOPKIT_BILLING_ALLOW_TEST=true`, so a free test charge can never unlock a production app.
+
+## Free access
+
+Let some stores use the app without a plan:
+
+```dotenv
+SHOPKIT_FREE_FOR_DEV_STORES=true     # partner development stores
+SHOPKIT_FREE_SHOP_PLANS=Staff        # store plans by name, comma-separated
+```
+
+Matching stores pass `Subscribed` and `require_plan` with a subscription named `Free (<store plan>)`.
+
+## Legacy Billing API
+
+Enable the feature and define plans:
+
+```toml
+laravel-shopkit = { version = "0.1", features = ["legacy-billing"] }
+```
+
+```rust
+use shopkit::BillingPlan;
+
+ShopKitServiceProvider::new()
+    .plan(BillingPlan::monthly("Pro", "9.99", "USD").trial_days(7))
+    .plan(BillingPlan::annual("Pro Yearly", "99.00", "USD"))
+    .plan(BillingPlan::monthly("Growth", "19.00", "USD").usage("500.00", "$0.01 per order"))
+    .plan(BillingPlan::one_time("Setup", "49.00", "USD"))
+```
+
+### The flow
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Dev-Waheed/laravel-shopkit/main/assets/billing-flow-dark.png">
+  <img src="https://raw.githubusercontent.com/Dev-Waheed/laravel-shopkit/main/assets/billing-flow.png" alt="Legacy billing: subscribe and return">
+</picture>
+
+1. Your frontend calls `GET /api/shopkit/billing/subscribe?plan=Pro` with its session token.
+2. ShopKit creates the charge and answers `{ "confirmation_url": ... }`. Open it with `open(url, "_top")`.
+3. The merchant approves or declines on Shopify's page.
+4. Shopify sends the browser to `GET /api/shopkit/billing/return?state=...&charge_id=...`.
+5. ShopKit reads the shop and plan **only from the signed `state`**, fetches the charge from Shopify with that shop's token, and accepts it only if it is `ACTIVE` and has the plan's name. Then it records the charge, runs `on_plan_change` hooks and opens the app in the admin.
+
+Forged states, charge IDs from another shop and plan swaps change nothing. Declined charges go to `SHOPKIT_BILLING_DECLINED_URL`, or back to the app.
+
+Set `SHOPKIT_BILLING_TEST=true` during development to create test charges. Production refuses to boot with it on.
+
+### Lower-level functions
+
+`shopkit::core::billing::legacy` has `create_subscription`, `create_one_time`, `verify_return`, `verify_one_time_return` and `record_usage` if you want your own routes.
+
+```rust
+use shopkit::core::billing::legacy::record_usage;
+
+record_usage(shop.admin(), &line_item_id, "42 orders synced", "0.42", "USD", &idempotency_key).await?;
+```
+
+### Upgrades and downgrades
+
+Add `replace` to the subscribe call to choose when a new plan replaces the current one:
+
+| `replace` | Effect |
+| --- | --- |
+| (none) | Shopify's default: upgrades apply now, downgrades at the end of the cycle |
+| `immediately` | Replace the current plan now |
+| `next_cycle` | Replace it at the start of the next billing cycle |
+
+```js
+await api("/api/shopkit/billing/subscribe?plan=Enterprise&replace=immediately");
+```
+
+### Usage charges
+
+For plans with a usage line item (`BillingPlan::monthly(..).usage("100.00", "$0.01 per order")`):
+
+```js
+await api("/api/shopkit/billing/usage", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ description: "42 orders synced", amount: "0.42", idempotency_key: "sync-2026-12-03" }),
+});
+```
+
+The route finds the usage line item of the shop's active subscription and answers `201` with the usage record's ID, or `409` when the shop has no usage-based plan. Pass an idempotency key so retries never charge twice. From jobs, call `legacy::usage_line_item` and `legacy::record_usage` directly.
+
+### Charging on install
+
+```rust
+ShopKitServiceProvider::new()
+    .plan(BillingPlan::monthly("Pro", "9.99", "USD").trial_days(7))
+    .billing_on_install("Pro")
+```
+
+When a merchant opens the app without an active charge (and is not grandfathered or on free access), `EmbeddedPage` creates a `Pro` charge and sends them to Shopify's confirmation screen. Once they approve, the app loads normally.
+
+## Grandfathered shops
+
+Let particular shops use the app without a plan, such as early customers:
+
+```rust
+shopkit::shops::set_grandfathered(&shop, true).await?;
+```
+
+Grandfathered shops pass `Subscribed` and `require_plan` with a subscription named `Grandfathered`.
+
+## Checking charge status
+
+```rust
+let charges = shopkit::shops::charges(&shop).await?;      // everything recorded, newest first
+let plan = shopkit::shops::active_plan(&shop).await?;     // Option<String>
+
+let live = shopkit::billing::active_subscriptions(admin).await?; // straight from Shopify
+```
+
+Recorded charges stay current when you subscribe to `app_subscriptions/update`; ShopKit updates the row and runs `on_plan_change` for every change.
+
+## Reacting to plan changes
+
+```rust
+ShopKitServiceProvider::new().on_plan_change(async |event| {
+    tracing::info!(shop = %event.shop, plan = %event.plan, status = %event.status, "plan changed");
+    Ok(())
+})
+```
+
+---
+<sub>This page is generated from [`docs/billing.md`](https://github.com/Dev-Waheed/laravel-shopkit/blob/main/docs/billing.md). Edit it there.</sub>

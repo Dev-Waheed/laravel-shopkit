@@ -1,0 +1,318 @@
+//! Tests for install routes, per-shop webhook registration, subscription sync, plan
+//! gates and the legacy billing flow.
+
+#![allow(clippy::unwrap_used, missing_docs)]
+
+use std::sync::Mutex;
+
+use laravel::db::{self, col};
+use laravel::foundation::ApplicationBuilder;
+use laravel::prelude::*;
+use laravel::testing::prelude::*;
+use serde_json::{Value, json};
+use shopkit::{EmbeddedPage, ShopDomain, ShopKitServiceProvider, Subscribed};
+use shopkit_testing::{CLIENT_ID, CLIENT_SECRET, FakeShopify, mint_session_token, signed_oauth_query, signed_webhook};
+
+static UNINSTALLED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+async fn home(page: EmbeddedPage) -> String {
+    format!("Hello {}", page.shop.shop())
+}
+
+async fn reports(paid: Subscribed) -> String {
+    format!("{} on {}", paid.shop.shop(), paid.subscription.name)
+}
+
+/// A fake Admin API that answers by operation.
+fn shopify_api(shop: &str, body: &Value, active_plan: Option<&str>) -> Value {
+    let query = body["query"].as_str().unwrap_or_default();
+    let vars = &body["variables"];
+    if query.contains("webhookSubscriptionCreate") {
+        json!({ "webhookSubscriptionCreate": { "webhookSubscription": { "id": "gid://shopify/WebhookSubscription/1" }, "userErrors": [] } })
+    } else if query.contains("currentAppInstallation") {
+        let subs: Vec<Value> = active_plan
+            .map(|name| json!({ "id": "gid://shopify/AppSubscription/1", "name": name, "status": "ACTIVE", "test": false }))
+            .into_iter()
+            .collect();
+        json!({ "currentAppInstallation": { "activeSubscriptions": subs } })
+    } else if query.contains("appSubscriptionCreate") {
+        json!({ "appSubscriptionCreate": {
+            "confirmationUrl": format!("https://{shop}/admin/charges/confirm?name={}", vars["name"].as_str().unwrap_or_default()),
+            "appSubscription": { "id": "gid://shopify/AppSubscription/1" },
+            "userErrors": []
+        }})
+    } else if query.contains("AppSubscription")
+        && vars["id"] == "gid://shopify/AppSubscription/1"
+        && shop == "cool.myshopify.com"
+    {
+        json!({ "node": { "id": "gid://shopify/AppSubscription/1", "name": "Pro", "status": "ACTIVE", "test": false } })
+    } else {
+        json!({ "node": null })
+    }
+}
+
+fn configure(fake: &FakeShopify) -> ApplicationBuilder {
+    let provider = ShopKitServiceProvider::new().register_webhooks(["orders/create"]).on_uninstall(async |event| {
+        UNINSTALLED.lock().unwrap().push(event.shop.to_string());
+        Ok(())
+    });
+    #[cfg(feature = "legacy-billing")]
+    let provider = provider
+        .plan(shopkit::BillingPlan::monthly("Pro", "9.99", "USD").trial_days(7))
+        .plan(shopkit::BillingPlan::one_time("Setup", "49.00", "USD"));
+    Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs([
+            ("APP_URL", "https://app.example"),
+            ("DATABASE_URL", "sqlite::memory:"),
+            ("SHOPIFY_API_KEY", CLIENT_ID),
+            ("SHOPIFY_API_SECRET", CLIENT_SECRET),
+            ("SHOPIFY_APP_URL", "https://app.example"),
+            ("SHOPIFY_APP_HANDLE", "my-app"),
+            ("SHOPIFY_SCOPES", "read_products,write_products"),
+            ("SHOPKIT_SHOP_BASE_OVERRIDE", fake.base_url().as_str()),
+        ])
+        .with_providers(move |providers| {
+            providers.add(provider.clone());
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.get("/", home);
+            });
+            routing.api(|route| {
+                route.get("/reports", reports);
+            });
+        })
+        .refresh_database()
+}
+
+fn now() -> i64 {
+    laravel::now().timestamp().as_second()
+}
+
+fn send_webhook(app: &Application, topic: &str, shop: &str, id: &str, body: Value) -> laravel::testing::TestRequest {
+    let (headers, body) = signed_webhook(topic, shop, id, &body);
+    let mut request = app.post("/api/shopkit/webhooks").body(body);
+    for (name, value) in headers {
+        request = request.header(&name, value);
+    }
+    request
+}
+
+#[laravel::test]
+async fn authorization_code_install_checks_state_and_signature() {
+    const SHOP: &str = "oauth.myshopify.com";
+    let fake = FakeShopify::start().await;
+    let app = configure(&fake).create();
+
+    let response = app.get(format!("/api/shopkit/auth?shop={SHOP}")).await;
+    response.assert_status(302);
+    let location = response.header("location").unwrap().to_owned();
+    assert!(location.starts_with(&format!("https://{SHOP}/admin/oauth/authorize?client_id={CLIENT_ID}")), "{location}");
+    assert!(location.contains("scope=read_products%2Cwrite_products"));
+    assert!(location.contains("redirect_uri=https%3A%2F%2Fapp.example%2Fapi%2Fshopkit%2Fauth%2Fcallback"));
+    let cookie = response.header("set-cookie").unwrap().to_owned();
+    let state = cookie.split(';').next().unwrap().split_once('=').unwrap().1.to_owned();
+    assert!(cookie.contains("HttpOnly") && cookie.contains("Secure"));
+
+    let (good, wrong_state, stale) = app
+        .scope(async || {
+            (
+                signed_oauth_query(SHOP, now(), &[("code", "abc"), ("state", &state)]),
+                signed_oauth_query(SHOP, now(), &[("code", "abc"), ("state", "attacker")]),
+                signed_oauth_query(SHOP, now() - 3600, &[("code", "abc"), ("state", &state)]),
+            )
+        })
+        .await;
+    let cookie_header = format!("shopkit_oauth_state={state}");
+
+    app.get(format!("/api/shopkit/auth/callback?{good}")).await.assert_forbidden(); // no cookie
+    app.get(format!("/api/shopkit/auth/callback?{wrong_state}"))
+        .header("cookie", &cookie_header)
+        .await
+        .assert_forbidden();
+    app.get(format!("/api/shopkit/auth/callback?{stale}")).header("cookie", &cookie_header).await.assert_unauthorized();
+    let tampered = good.replace("code=abc", "code=xyz");
+    app.get(format!("/api/shopkit/auth/callback?{tampered}"))
+        .header("cookie", &cookie_header)
+        .await
+        .assert_unauthorized();
+    assert_eq!(fake.exchanges(), 0);
+
+    app.get(format!("/api/shopkit/auth/callback?{good}"))
+        .header("cookie", &cookie_header)
+        .await
+        .assert_status(302)
+        .assert_header("location", &format!("https://{SHOP}/admin/apps/{CLIENT_ID}"));
+    assert_eq!(fake.exchanges(), 1);
+    let shop = ShopDomain::parse(SHOP).unwrap();
+    let status = app.scope(async || shopkit::shops::status(&shop).await.unwrap()).await;
+    assert_eq!(status.as_deref(), Some("installed"));
+    let expiring: Option<i64> = app
+        .scope(async || {
+            db::table("shopkit_offline_tokens")
+                .filter(col("shop_domain").eq(SHOP))
+                .value("access_expires_at")
+                .await
+                .unwrap()
+        })
+        .await;
+    assert!(expiring.is_some(), "code installs also get expiring tokens");
+}
+
+#[laravel::test]
+async fn install_route_rejects_bad_shops() {
+    let fake = FakeShopify::start().await;
+    let app = configure(&fake).create();
+    app.get("/api/shopkit/auth?shop=evil.com").await.assert_bad_request();
+    app.get("/api/shopkit/auth").await.assert_bad_request();
+}
+
+#[laravel::test]
+async fn new_installs_are_subscribed_to_registered_topics() {
+    const SHOP: &str = "hooks.myshopify.com";
+    let fake = FakeShopify::start().await;
+    fake.respond_with(|shop, body| shopify_api(shop, body, None));
+    let app = configure(&fake).create();
+    let token = app.scope(async || mint_session_token(SHOP, "1", now(), 60)).await;
+    app.get(format!("/?embedded=1&shop={SHOP}&id_token={token}")).await.assert_ok();
+    let variables = fake.last_variables().unwrap();
+    assert_eq!(variables["topic"], "ORDERS_CREATE");
+    assert_eq!(variables["sub"]["callbackUrl"], "https://app.example/api/shopkit/webhooks");
+}
+
+#[laravel::test]
+async fn subscription_and_scope_webhooks_are_synced() {
+    const SHOP: &str = "sync.myshopify.com";
+    let fake = FakeShopify::start().await;
+    fake.respond_with(|shop, body| shopify_api(shop, body, None));
+    let app = configure(&fake).create();
+    let token = app.scope(async || mint_session_token(SHOP, "1", now(), 60)).await;
+    app.get(format!("/?embedded=1&shop={SHOP}&id_token={token}")).await.assert_ok();
+
+    send_webhook(
+        &app,
+        "app_subscriptions/update",
+        SHOP,
+        "wh-sub-1",
+        json!({ "app_subscription": { "admin_graphql_api_id": "gid://shopify/AppSubscription/77", "name": "Pro", "status": "active" } }),
+    )
+    .await
+    .assert_ok();
+    send_webhook(
+        &app,
+        "app/scopes_update",
+        SHOP,
+        "wh-scopes-1",
+        json!({ "current": ["read_orders", "read_products"] }),
+    )
+    .await
+    .assert_ok();
+
+    let shop = ShopDomain::parse(SHOP).unwrap();
+    let (plan, scopes) = app
+        .scope(async || {
+            let plan = shopkit::shops::active_plan(&shop).await.unwrap();
+            let scopes: Option<String> =
+                db::table("shopkit_offline_tokens").filter(col("shop_domain").eq(SHOP)).value("scopes").await.unwrap();
+            (plan, scopes)
+        })
+        .await;
+    assert_eq!(plan.as_deref(), Some("Pro"));
+    assert_eq!(scopes.as_deref(), Some("read_orders,read_products"));
+
+    // A later cancellation updates the same row.
+    send_webhook(
+        &app,
+        "app_subscriptions/update",
+        SHOP,
+        "wh-sub-2",
+        json!({ "app_subscription": { "admin_graphql_api_id": "gid://shopify/AppSubscription/77", "name": "Pro", "status": "cancelled" } }),
+    )
+    .await
+    .assert_ok();
+    let plan = app.scope(async || shopkit::shops::active_plan(&shop).await.unwrap()).await;
+    assert_eq!(plan, None);
+}
+
+#[laravel::test]
+async fn uninstall_hook_runs_after_tokens_are_deleted() {
+    const SHOP: &str = "bye.myshopify.com";
+    let fake = FakeShopify::start().await;
+    fake.respond_with(|shop, body| shopify_api(shop, body, None));
+    let app = configure(&fake).create();
+    let token = app.scope(async || mint_session_token(SHOP, "1", now(), 60)).await;
+    app.get(format!("/?embedded=1&shop={SHOP}&id_token={token}")).await.assert_ok();
+    send_webhook(&app, "app/uninstalled", SHOP, "wh-bye", json!({})).await.assert_ok();
+    assert!(UNINSTALLED.lock().unwrap().iter().any(|s| s == SHOP));
+    let installed = app.scope(async || shopkit::shops::installed().await.unwrap()).await;
+    assert!(!installed.iter().any(|s| s.as_str() == SHOP));
+}
+
+#[laravel::test]
+async fn subscribed_routes_need_an_active_plan() {
+    let fake = FakeShopify::start().await;
+    fake.respond_with(|shop, body| shopify_api(shop, body, None));
+    let app = configure(&fake).create();
+    let token = app.scope(async || mint_session_token("free.myshopify.com", "1", now(), 60)).await;
+    let response = app.get("/api/reports").token(&token).await;
+    response
+        .assert_status(402)
+        .assert_header("x-shopkit-plan-url", "https://admin.shopify.com/store/free/charges/my-app/pricing_plans");
+
+    let fake = FakeShopify::start().await;
+    fake.respond_with(|shop, body| shopify_api(shop, body, Some("Pro")));
+    let app = configure(&fake).create();
+    let token = app.scope(async || mint_session_token("paid.myshopify.com", "1", now(), 60)).await;
+    app.get("/api/reports").token(&token).await.assert_ok().assert_see("paid.myshopify.com on Pro");
+}
+
+#[cfg(feature = "legacy-billing")]
+#[laravel::test]
+async fn legacy_billing_flow_verifies_shop_and_plan() {
+    use shopkit::core::billing::sign_return_state;
+    use shopkit::core::secret::Secret;
+
+    const SHOP: &str = "cool.myshopify.com";
+    let fake = FakeShopify::start().await;
+    fake.respond_with(|shop, body| shopify_api(shop, body, None));
+    let app = configure(&fake).create();
+    let token = app.scope(async || mint_session_token(SHOP, "1", now(), 60)).await;
+
+    let response = app.get("/api/shopkit/billing/subscribe?plan=pro").token(&token).await;
+    response.assert_ok();
+    let url = response.json()["confirmation_url"].as_str().unwrap().to_owned();
+    assert!(url.starts_with(&format!("https://{SHOP}/admin/charges/confirm")));
+    let return_url = fake.last_variables().unwrap()["returnUrl"].as_str().unwrap().to_owned();
+    assert!(return_url.starts_with("https://app.example/api/shopkit/billing/return?state="));
+    app.get("/api/shopkit/billing/subscribe?plan=nope").token(&token).await.assert_not_found();
+
+    let secret = Secret::new(CLIENT_SECRET);
+    let shop = ShopDomain::parse(SHOP).unwrap();
+    let (state, forged) = app
+        .scope(async || {
+            (
+                sign_return_state(&secret, &shop, "Pro", now() + 600),
+                sign_return_state(&Secret::new("attacker"), &shop, "Pro", now() + 600),
+            )
+        })
+        .await;
+    let encode = |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
+
+    // T4: a forged state, or no state, changes nothing.
+    app.get(format!("/api/shopkit/billing/return?state={}&charge_id=1", encode(&forged))).await.assert_forbidden();
+    app.get("/api/shopkit/billing/return?charge_id=1&shop=cool.myshopify.com").await.assert_forbidden();
+
+    // A charge ID that this shop's token cannot see is not recorded.
+    app.get(format!("/api/shopkit/billing/return?state={}&charge_id=2", encode(&state))).await.assert_status(302);
+    let charges = app.scope(async || shopkit::shops::charges(&shop).await.unwrap()).await;
+    assert!(charges.is_empty());
+
+    // The real charge is verified and recorded.
+    app.get(format!("/api/shopkit/billing/return?state={}&charge_id=1", encode(&state)))
+        .await
+        .assert_status(302)
+        .assert_header("location", &format!("https://{SHOP}/admin/apps/{CLIENT_ID}"));
+    let plan = app.scope(async || shopkit::shops::active_plan(&shop).await.unwrap()).await;
+    assert_eq!(plan.as_deref(), Some("Pro"));
+}

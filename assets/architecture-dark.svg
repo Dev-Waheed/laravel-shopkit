@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="580" viewBox="0 0 1000 580" role="img" aria-label="ShopKit architecture">
+<title>ShopKit architecture</title>
+<rect width="1000" height="580" rx="16" fill="#0D1117"/>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#9198A1"/></marker></defs>
+<text x="500.0" y="40" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="22" font-weight="800" fill="#F0F6FC">How ShopKit fits together</text>
+<rect x="40" y="80" width="280" height="90" rx="12" fill="#151B23" stroke="#F0F6FC" stroke-width="2"/>
+<text x="180.0" y="117" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#F0F6FC">Your Laravel Rust app</text>
+<text x="180.0" y="139" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#9198A1">handlers · jobs · commands</text>
+<rect x="40" y="230" width="280" height="120" rx="12" fill="#151B23" stroke="#818CF8" stroke-width="2"/>
+<text x="180.0" y="282" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#F0F6FC">laravel-shopkit</text>
+<text x="180.0" y="304" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#9198A1">extractors · routes · webhooks</text>
+<text x="180.0" y="322" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#9198A1">migrations · commands · hooks</text>
+<rect x="40" y="410" width="280" height="120" rx="12" fill="#151B23" stroke="#2DD4BF" stroke-width="2"/>
+<text x="180.0" y="462" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#F0F6FC">shopkit-core</text>
+<text x="180.0" y="484" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#9198A1">session tokens · token exchange</text>
+<text x="180.0" y="502" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#9198A1">GraphQL · REST · billing · HMAC</text>
+<rect x="680" y="80" width="280" height="90" rx="12" fill="#151B23" stroke="#9198A1" stroke-width="2"/>
+<text x="820.0" y="117" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#F0F6FC">Database + queue</text>
+<text x="820.0" y="139" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#9198A1">shopkit_* tables · queued handlers</text>
+<rect x="680" y="230" width="280" height="120" rx="12" fill="#2B2111" stroke="#F59E0B" stroke-width="2"/>
+<text x="820.0" y="282" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#F0F6FC">Extensions</text>
+<text x="820.0" y="304" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#9198A1">admin · checkout · customer accounts</text>
+<text x="820.0" y="322" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#9198A1">POS · theme · pixels · Flow</text>
+<rect x="680" y="410" width="280" height="120" rx="12" fill="#0C2A21" stroke="#34D399" stroke-width="2"/>
+<text x="820.0" y="462" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#F0F6FC">Shopify</text>
+<text x="820.0" y="484" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#9198A1">Admin API · OAuth</text>
+<text x="820.0" y="502" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#9198A1">webhooks · App Bridge</text>
+<line x1="180" y1="170" x2="180" y2="228" stroke="#9198A1" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="196" y="204" text-anchor="start" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#F0F6FC">uses</text>
+<line x1="180" y1="350" x2="180" y2="408" stroke="#9198A1" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="196" y="384" text-anchor="start" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#F0F6FC">builds on</text>
+<line x1="322" y1="250" x2="678" y2="140" stroke="#9198A1" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="500" y="178" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#F0F6FC">tokens, receipts, jobs</text>
+<line x1="678" y1="285" x2="322" y2="285" stroke="#9198A1" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#arrow)"/>
+<text x="500" y="276" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#F0F6FC">fetch + session token</text>
+<line x1="678" y1="430" x2="322" y2="330" stroke="#9198A1" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="470" y="362" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#F0F6FC">webhooks, session tokens</text>
+<line x1="322" y1="485" x2="678" y2="485" stroke="#9198A1" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="500" y="476" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#F0F6FC">API calls, token exchange</text>
+<text x="500.0" y="565" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#9198A1">shopkit-testing replaces Shopify with FakeShopify in tests</text>
+</svg>

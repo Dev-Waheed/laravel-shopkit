@@ -1,0 +1,40 @@
+# Commands
+
+Run them with `cargo run -- <command>`, or with your built binary in production.
+
+## `shopkit:doctor`
+
+Checks your settings and prints what Shopify needs to know.
+
+```shell
+cargo run -- shopkit:doctor
+```
+
+It prints the app URL, API version, webhook URL, bounce page, OAuth callback URL and, for custom apps, the configured store. Then it prints the `[webhooks]` section for `shopify.app.toml`. It exits with status `1` and lists every problem when something is wrong: missing credentials, a non-https app URL, an invalid API version, a missing app handle, a half-configured custom app, or the test-only base override.
+
+## `shopkit:migrate-tokens`
+
+Moves shops from legacy non-expiring tokens to expiring tokens. One-way.
+
+| Option | Meaning |
+| --- | --- |
+| `--dry-run` | List the shops that would be migrated |
+| `--shop <domain>` | Only this shop |
+| `--queue` | Dispatch one `MigrateShopToken` job per shop instead of migrating now |
+
+## `shopkit:refresh-tokens`
+
+Renews refresh tokens that expire soon, so shops that have not opened the app keep working.
+
+| Option | Meaning |
+| --- | --- |
+| `--days <n>` | Renew tokens that expire within `n` days (default `SHOPKIT_RENEWAL_DAYS`, 14) |
+| `--dry-run` | List the shops that would be renewed |
+| `--shop <domain>` | Only this shop |
+| `--queue` | Dispatch one `RenewShopToken` job per shop |
+
+Schedule it with `ShopKitServiceProvider::new().schedule_token_renewal()`.
+
+## Exit codes
+
+All three exit with `0` on success and `1` when at least one shop or check failed, so they work in CI and cron alerts.

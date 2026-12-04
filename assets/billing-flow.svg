@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="606" viewBox="0 0 1000 606" role="img" aria-label="Legacy billing: subscribe and return">
+<title>Legacy billing: subscribe and return</title>
+<rect width="1000" height="606" rx="16" fill="#FFFFFF"/>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#6B7280"/></marker></defs>
+<text x="500.0" y="40" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="22" font-weight="800" fill="#1F2937">Legacy billing: subscribe and return</text>
+<rect x="81.66666666666666" y="62" width="170" height="40" rx="10" fill="#F9FAFB" stroke="#4F46E5" stroke-width="2"/>
+<text x="166.66666666666666" y="88" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#1F2937">Your frontend</text>
+<line x1="166.66666666666666" y1="102" x2="166.66666666666666" y2="536" stroke="#D1D5DB" stroke-width="2" stroke-dasharray="4 4"/>
+<rect x="415.0" y="62" width="170" height="40" rx="10" fill="#F9FAFB" stroke="#0D9488" stroke-width="2"/>
+<text x="500.0" y="88" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#1F2937">ShopKit</text>
+<line x1="500.0" y1="102" x2="500.0" y2="536" stroke="#D1D5DB" stroke-width="2" stroke-dasharray="4 4"/>
+<rect x="748.3333333333333" y="62" width="170" height="40" rx="10" fill="#F9FAFB" stroke="#059669" stroke-width="2"/>
+<text x="833.3333333333333" y="88" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#1F2937">Shopify</text>
+<line x1="833.3333333333333" y1="102" x2="833.3333333333333" y2="536" stroke="#D1D5DB" stroke-width="2" stroke-dasharray="4 4"/>
+<line x1="166.66666666666666" y1="140" x2="494.0" y2="140" stroke="#6B7280" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="330" y="132" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#1F2937">GET /api/shopkit/billing/subscribe?plan=Pro</text>
+<circle cx="150.66666666666666" cy="136" r="10" fill="#111827"/><text x="150.66666666666666" y="140" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#FFFFFF">1</text>
+<line x1="500.0" y1="192" x2="827.3333333333333" y2="192" stroke="#6B7280" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="664" y="184" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#1F2937">appSubscriptionCreate (state in returnUrl)</text>
+<circle cx="484.0" cy="188" r="10" fill="#111827"/><text x="484.0" y="192" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#FFFFFF">2</text>
+<line x1="500.0" y1="244" x2="172.66666666666666" y2="244" stroke="#6B7280" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#arrow)"/>
+<text x="336" y="236" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#1F2937">{ confirmation_url }</text>
+<circle cx="150.66666666666666" cy="240" r="10" fill="#111827"/><text x="150.66666666666666" y="244" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#FFFFFF">3</text>
+<line x1="166.66666666666666" y1="296" x2="827.3333333333333" y2="296" stroke="#6B7280" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="497" y="288" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#1F2937">open(url, &#x27;_top&#x27;) — merchant approves</text>
+<circle cx="150.66666666666666" cy="292" r="10" fill="#111827"/><text x="150.66666666666666" y="296" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#FFFFFF">4</text>
+<line x1="833.3333333333333" y1="348" x2="506.0" y2="348" stroke="#6B7280" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="670" y="340" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#1F2937">GET /billing/return?state=…&amp;charge_id=…</text>
+<circle cx="484.0" cy="344" r="10" fill="#111827"/><text x="484.0" y="348" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#FFFFFF">5</text>
+<path d="M500.0,394 h60 v22 h-58" fill="none" stroke="#6B7280" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="570.0" y="410" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#1F2937">verify signed state → shop + plan</text>
+<circle cx="484.0" cy="396" r="10" fill="#111827"/><text x="484.0" y="400" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#FFFFFF">6</text>
+<line x1="500.0" y1="452" x2="827.3333333333333" y2="452" stroke="#6B7280" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="664" y="444" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#1F2937">fetch the charge with that shop&#x27;s token</text>
+<circle cx="484.0" cy="448" r="10" fill="#111827"/><text x="484.0" y="452" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#FFFFFF">7</text>
+<line x1="500.0" y1="504" x2="172.66666666666666" y2="504" stroke="#6B7280" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#arrow)"/>
+<text x="336" y="496" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#1F2937">ACTIVE + same plan → record, open app</text>
+<circle cx="150.66666666666666" cy="500" r="10" fill="#111827"/><text x="150.66666666666666" y="504" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#FFFFFF">8</text>
+<text x="500.0" y="582" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#6B7280">With Shopify App Pricing, Subscribed / require_plan only check the active subscription</text>
+</svg>

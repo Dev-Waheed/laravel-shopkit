@@ -1,0 +1,33 @@
+# Provenance
+
+Where the knowledge in this repository came from. See [CLEANROOM.md](CLEANROOM.md) for the rules.
+
+## v0.1.0 (initial implementation, December 2026)
+
+**Written by:** an AI coding agent (Claude) working for the maintainer, in separate research and implementation sessions.
+
+**The implementer did not read the source code, tests or diffs of Kyon147/laravel-shopify or any other Shopify app library.** Behaviour knowledge about laravel-shopify came only from its README, release notes and the public text of advisory GHSA-vj26-42vf-4x4v, as summarised in the research notes.
+
+| Spec section | Sources | Accessed |
+| --- | --- | --- |
+| 2 Session tokens | shopify.dev/docs/apps/build/authentication-authorization/session-tokens; …/id-tokens | 2026-12-03 |
+| 3 Token exchange, expiring tokens | shopify.dev/docs/apps/build/authentication-authorization/access-tokens (and token-exchange, offline-access-tokens, migrate-to-expiring-offline-access-tokens pages); shopify.dev/changelog/blog/app-security-updates-october-2026 | 2026-12-03 |
+| 4 Embedded loads | shopify.dev/docs/apps/build/authentication-authorization/set-embedded-app-authorization; shopify.dev/docs/apps/build/app-home/polaris2 | 2026-12-03 |
+| 5 Signatures | shopify.dev/docs/apps/build/webhooks/verify-deliveries; shopify.dev/docs/apps/build/online-store/app-proxies/authenticate-app-proxies | 2026-12-03 |
+| 6 Webhooks | shopify.dev/docs/apps/build/webhooks; shopify.dev order-webhooks and troubleshoot-webhooks pages; privacy-law-compliance page | 2026-12-03 |
+| 7 GraphQL | shopify.dev/docs/api/admin-graphql; shopify.dev/docs/api/usage/limits | 2026-12-03 |
+| 8 Billing | shopify.dev/changelog/posts/shopify-app-pricing-charge-for-usage-recurring-subscriptions-or-both; shopify.dev AppSubscription, AppSubscriptionStatus, appSubscriptionCreate reference | 2026-12-03 |
+| 10 Threats | GHSA-vj26-42vf-4x4v advisory text; laravel-shopify release notes v27.1.3, v26.1.1; ex_shopify_app issue #21 (proxy replay) | 2026-12-03 |
+| Laravel integration | Docs bundled in the `laravel-rust` 0.1.5 crate (`docs/packages.md`, `container.md`, `handlers.md`, `middleware.md`, `queries.md`, `schema.md`, `queues.md`, `testing.md`, `configuration.md`); `spatie-laravel-package-tools` 0.1.3 docs | 2026-12-03 |
+
+| REST client, pagination, rate limits | shopify.dev/docs/api/admin-rest; shopify.dev/docs/api/usage/limits; shopify.dev/docs/api/usage/pagination-rest | 2026-12-03 |
+| Feature scope additions (renewal command, auto-migration, free access by store plan, declined page, login page, after-auth hooks, script tags) | Kyon147/laravel-shopify README and wiki page titles and descriptions (behaviour only, no source) | 2026-12-03 |
+| Custom-app mode, lenient domain parsing, REST resource helpers | jeffersongoncalves/laravel-rust-shopify README (feature list only, no source) | 2026-12-03 |
+
+| Extensions (extension tokens, CORS, app embeds, web pixels, Flow, Functions) | shopify.dev pages listed in SPEC §8c | 2026-12-03 |
+| Wiki-derived scope (usage route, upgrades, billing on install, grandfathered, manual routes, env webhook lists, per-shop apps, login view, shop deleted event) | Kyon147/laravel-shopify wiki, all 42 pages read for behaviour (cloned wiki repository), no source code | 2026-12-03 |
+| Artwork in `assets/art/` (hero scene and feature icons, light and dark) | Generated with ChatGPT image generation from the prompts in `assets/README.md`; no reference images supplied; all text added by `assets/compose.py` | 2026-12-03 |
+
+## Changes after v0.1.0
+
+Add a row per change that used a new source.

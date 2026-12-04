@@ -1,0 +1,42 @@
+[workspace]
+resolver = "3"
+members = ["crates/shopkit-core", "crates/shopkit-testing", "crates/laravel-shopkit"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/Dev-Waheed/laravel-shopkit"
+homepage = "https://github.com/Dev-Waheed/laravel-shopkit"
+rust-version = "1.99"
+authors = ["ShopKit contributors"]
+keywords = ["shopify", "laravel", "ecommerce", "webhooks", "oauth"]
+categories = ["web-programming", "authentication"]
+
+[workspace.dependencies]
+laravel = { package = "laravel-rust", version = "0.1", default-features = false }
+shopkit-core = { path = "crates/shopkit-core", version = "0.1.0" }
+shopkit-testing = { path = "crates/shopkit-testing", version = "0.1.0" }
+async-trait = "0.1"
+axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "json", "form", "query"] }
+base64 = "0.22"
+hex = "0.4"
+hmac = "0.13"
+reqwest = { version = "0.13", default-features = false, features = ["json", "form", "rustls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+subtle = "2.6"
+thiserror = "2"
+tokio = { version = "1", features = ["sync", "time", "macros", "rt-multi-thread", "net"] }
+tracing = "0.1"
+url = "2.5"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
