@@ -4,6 +4,26 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+Parity with the laravel-shopify fixes announced between November 4 and December 5, 2026 (v27.4.1 to v27.5.0 and later PRs), checked against ShopKit's own behaviour. See PROVENANCE.md.
+
+### Fixed
+- `app/uninstalled` delivered more than once (different webhook IDs, possibly at the same moment) now runs `on_uninstall` handlers once. The status change is a conditional update, so exactly one delivery wins.
+- An `app/uninstalled` triggered before the shop's latest install (a late Shopify retry after a quick reinstall) no longer deletes the new tokens.
+- A delivery answered with `500` is no longer treated as a duplicate when Shopify retries it.
+- Per-shop webhook registration: a `webhookSubscriptionCreate` answer with no subscription and no `userErrors` counts as a failure, and a failed request for one topic no longer stops the remaining topics.
+- Legacy-token migration: when the save loses a race to a write that did not migrate the token, the new token is saved instead of dropped (the legacy one is already revoked).
+
+### Added
+- `PlanCheck::Frozen`: shops whose subscription is `FROZEN` get `402 {"status":"frozen"}` (or a short page) instead of being sent to pick a plan again.
+- Subscription discounts (`legacy-billing`): `Discount::percent` / `Discount::amount` with `for_intervals`, `BillingPlan::discount` for a whole plan, and `ShopKitServiceProvider::discount_for` for particular shops.
+- Legacy-token backups (`shopkit_legacy_token_backups`, kept seven days) and `shopkit:recover-token <shop>`, which replays Shopify's migration answer for a shop whose new token was lost. `TokenStore` gains optional `backup_legacy` and `legacy_backup`.
+- `shopkit_core::webhooks::parse_triggered_at`; `shopkit_testing::signed_webhook_at`, and `signed_webhook` now stamps the current time.
+- Tests: extra query parameters on embedded loads (pagination, filters) do not break verification.
+- `.github/dependabot.yml` for actions and Cargo; workflows pinned to commit SHAs with least-privilege permissions and `persist-credentials: false`.
+
+### Changed
+- `PlanCheck` has a new variant; exhaustive matches on it need a `Frozen` arm.
+
 ## [0.1.0] - unreleased
 
 ### Added

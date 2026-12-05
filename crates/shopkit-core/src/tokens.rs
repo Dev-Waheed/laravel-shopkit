@@ -113,6 +113,24 @@ pub trait TokenStore: Send + Sync + std::fmt::Debug {
     /// Deletes every token for the shop, such as after `app/uninstalled`.
     async fn forget_shop(&self, shop: &ShopDomain) -> Result<(), StoreError>;
 
+    /// Keeps a copy of a legacy non-expiring token just before ShopKit exchanges it for
+    /// an expiring one. Shopify revokes the legacy token on that exchange, but for seven
+    /// days a retry with it returns the same new token pair, so the copy is what lets
+    /// [`TokenManager::recover_migration`](crate::TokenManager::recover_migration) undo a
+    /// lost migration result without the merchant reinstalling. Stores that keep nothing
+    /// (the default) simply cannot recover.
+    async fn backup_legacy(&self, shop: &ShopDomain, legacy_token: &Secret) -> Result<(), StoreError> {
+        let _ = (shop, legacy_token);
+        Ok(())
+    }
+
+    /// The legacy token kept by [`backup_legacy`](Self::backup_legacy), if it is recent
+    /// enough (seven days) for Shopify to honour a retry.
+    async fn legacy_backup(&self, shop: &ShopDomain) -> Result<Option<Secret>, StoreError> {
+        let _ = shop;
+        Ok(None)
+    }
+
     /// Whether the shop's token is pinned (configured by hand, as for a custom app).
     /// Pinned tokens are never refreshed or migrated.
     fn is_pinned(&self, shop: &ShopDomain) -> bool {
@@ -126,6 +144,7 @@ pub trait TokenStore: Send + Sync + std::fmt::Debug {
 pub struct MemoryTokenStore {
     offline: Mutex<HashMap<ShopDomain, OfflineToken>>,
     online: Mutex<HashMap<(ShopDomain, String), OnlineToken>>,
+    legacy: Mutex<HashMap<ShopDomain, Secret>>,
 }
 
 impl MemoryTokenStore {
@@ -173,7 +192,17 @@ impl TokenStore for MemoryTokenStore {
     async fn forget_shop(&self, shop: &ShopDomain) -> Result<(), StoreError> {
         self.offline.lock().map_err(|_| StoreError::msg("poisoned"))?.remove(shop);
         self.online.lock().map_err(|_| StoreError::msg("poisoned"))?.retain(|(s, _), _| s != shop);
+        self.legacy.lock().map_err(|_| StoreError::msg("poisoned"))?.remove(shop);
         Ok(())
+    }
+
+    async fn backup_legacy(&self, shop: &ShopDomain, legacy_token: &Secret) -> Result<(), StoreError> {
+        self.legacy.lock().map_err(|_| StoreError::msg("poisoned"))?.insert(shop.clone(), legacy_token.clone());
+        Ok(())
+    }
+
+    async fn legacy_backup(&self, shop: &ShopDomain) -> Result<Option<Secret>, StoreError> {
+        Ok(self.legacy.lock().map_err(|_| StoreError::msg("poisoned"))?.get(shop).cloned())
     }
 }
 
@@ -239,6 +268,14 @@ impl TokenStore for StaticTokenStore {
 
     async fn forget_shop(&self, shop: &ShopDomain) -> Result<(), StoreError> {
         self.inner.forget_shop(shop).await
+    }
+
+    async fn backup_legacy(&self, shop: &ShopDomain, legacy_token: &Secret) -> Result<(), StoreError> {
+        self.inner.backup_legacy(shop, legacy_token).await
+    }
+
+    async fn legacy_backup(&self, shop: &ShopDomain) -> Result<Option<Secret>, StoreError> {
+        self.inner.legacy_backup(shop).await
     }
 
     fn is_pinned(&self, shop: &ShopDomain) -> bool {

@@ -383,3 +383,64 @@ async fn dormant_shops_are_renewed_before_the_refresh_token_expires() {
     assert!(renewed.refresh_expires_at.unwrap() > h.clock.now() + 80 * 86_400);
     assert_eq!(h.fake.refreshes(), 1);
 }
+
+#[tokio::test]
+async fn lost_migration_result_is_recovered_from_the_legacy_backup() {
+    let h = harness().await;
+    let shop = ShopDomain::parse(SHOP).unwrap();
+    let legacy = h.fake.seed_legacy_token(SHOP);
+    let token = shopkit_core::OfflineToken {
+        access_token: shopkit_core::Secret::new(legacy.clone()),
+        access_expires_at: None,
+        refresh_token: None,
+        refresh_expires_at: None,
+        scopes: "read_products".into(),
+        version: 0,
+    };
+    h.manager.store().save_offline(&shop, &token, None).await.unwrap();
+    assert!(!h.manager.recover_migration(&shop).await.unwrap(), "nothing to recover before a migration");
+    assert!(h.manager.migrate_legacy(&shop).await.unwrap());
+    let migrated = h.manager.fresh_offline(&shop).await.unwrap();
+
+    // The migrated pair is lost, say a database restored from before the migration. The
+    // legacy token is revoked, so the shop is stuck until the result is recovered.
+    h.manager.store().save_offline(&shop, &token, None).await.unwrap();
+    assert!(h.manager.migrate_legacy(&shop).await.unwrap(), "a retry replays Shopify's answer");
+    h.manager.store().save_offline(&shop, &token, None).await.unwrap();
+    assert!(h.manager.recover_migration(&shop).await.unwrap());
+    let recovered = h.manager.fresh_offline(&shop).await.unwrap();
+    assert_eq!(recovered.access_token.expose(), migrated.access_token.expose());
+    assert!(recovered.is_expiring());
+    h.admin(SHOP).graphql("{ shop { id } }").send().await.unwrap();
+
+    h.manager.forget(&shop).await.unwrap();
+    assert!(!h.manager.recover_migration(&shop).await.unwrap(), "uninstall drops the backup");
+}
+
+#[tokio::test]
+async fn refused_webhook_subscriptions_are_reported_as_failed() {
+    use shopkit_core::webhooks::register_subscriptions;
+    let h = harness().await;
+    h.install(SHOP).await;
+    h.fake.respond_with(|_, body| {
+        let topic = body["variables"]["topic"].as_str().unwrap_or_default().to_owned();
+        match topic.as_str() {
+            "ORDERS_CREATE" => json!({ "webhookSubscriptionCreate": {
+                "webhookSubscription": { "id": "gid://shopify/WebhookSubscription/1" }, "userErrors": [] } }),
+            "ORDERS_PAID" => json!({ "webhookSubscriptionCreate": {
+                "webhookSubscription": null, "userErrors": [{ "field": ["topic"], "message": "Address for this topic has already been taken" }] } }),
+            "CUSTOMERS_CREATE" => json!({ "webhookSubscriptionCreate": {
+                "webhookSubscription": null, "userErrors": [{ "field": ["topic"], "message": "Access denied for topic" }] } }),
+            _ => json!({ "webhookSubscriptionCreate": { "webhookSubscription": null, "userErrors": [] } }),
+        }
+    });
+    let topics: Vec<String> = ["orders/create", "orders/paid", "customers/create", "products/update"]
+        .iter()
+        .map(|t| (*t).to_owned())
+        .collect();
+    let failed = register_subscriptions(&h.admin(SHOP), &topics, "https://app.example/webhooks").await.unwrap();
+    let failed_topics: Vec<&str> = failed.iter().map(|(t, _)| t.as_str()).collect();
+    assert_eq!(failed_topics, ["customers/create", "products/update"]);
+    assert!(failed[0].1.contains("Access denied"));
+    assert!(failed[1].1.contains("no subscription"));
+}

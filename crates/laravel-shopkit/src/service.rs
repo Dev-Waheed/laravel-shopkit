@@ -67,6 +67,12 @@ pub struct InstallEvent {
 type WebhookHandler = Arc<dyn Fn(WebhookEvent) -> BoxFuture + Send + Sync>;
 type InstallHandler = Arc<dyn Fn(InstallEvent) -> BoxFuture + Send + Sync>;
 type PlanHandler = Arc<dyn Fn(PlanEvent) -> BoxFuture + Send + Sync>;
+#[cfg(feature = "legacy-billing")]
+type DiscountLookup = Arc<
+    dyn Fn(ShopDomain, String) -> Pin<Box<dyn Future<Output = Option<shopkit_core::billing::legacy::Discount>> + Send>>
+        + Send
+        + Sync,
+>;
 pub(crate) type LoginPage = Arc<dyn Fn(&str) -> String + Send + Sync>;
 
 /// The application's hooks.
@@ -86,6 +92,8 @@ pub struct Hooks {
     pub(crate) billing_on_install: Option<String>,
     #[cfg(feature = "legacy-billing")]
     pub(crate) plans: Vec<crate::billing::BillingPlan>,
+    #[cfg(feature = "legacy-billing")]
+    pub(crate) discount_lookup: Option<DiscountLookup>,
 }
 
 impl std::fmt::Debug for Hooks {
@@ -130,6 +138,26 @@ impl Hooks {
         Fut: Future<Output = laravel::Result<()>> + Send + 'static,
     {
         self.plan_changed.push(Arc::new(move |event| Box::pin(handler(event))));
+    }
+
+    #[cfg(feature = "legacy-billing")]
+    pub(crate) fn set_discount_lookup<F, Fut>(&mut self, lookup: F)
+    where
+        F: Fn(ShopDomain, String) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Option<shopkit_core::billing::legacy::Discount>> + Send + 'static,
+    {
+        self.discount_lookup = Some(Arc::new(move |shop, plan| Box::pin(lookup(shop, plan))));
+    }
+
+    /// The discount `shop` gets on `plan`, from the app's lookup, if any.
+    #[cfg(feature = "legacy-billing")]
+    pub(crate) async fn discount_for(
+        &self,
+        shop: &ShopDomain,
+        plan: &str,
+    ) -> Option<shopkit_core::billing::legacy::Discount> {
+        let lookup = self.discount_lookup.as_ref()?;
+        lookup(shop.clone(), plan.to_owned()).await
     }
 
     pub(crate) async fn run_login(&self, event: InstallEvent) {

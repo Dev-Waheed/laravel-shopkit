@@ -99,7 +99,7 @@ pub async fn products(shop: VerifiedShop) -> laravel::Result<Json<serde_json::Va
 
 **Authentication.** Session tokens for embedded apps (`EmbeddedPage`, `VerifiedShop`) · token exchange on first load · bounce page and App Bridge retry header · install routes for non-embedded apps with a signed state cookie · online (per-user) tokens · single-store custom apps (`SingleStore`) · several custom apps on one codebase (`SHOPKIT_SHOP_APPS`).
 
-**Tokens.** Expiring offline tokens for every install · single-flight refresh with compare-and-swap across servers · fail-open migration of legacy tokens · `shopkit:migrate-tokens`, `shopkit:refresh-tokens` and a daily renewal schedule · encrypted at rest.
+**Tokens.** Expiring offline tokens for every install · single-flight refresh with compare-and-swap across servers · fail-open migration of legacy tokens · `shopkit:migrate-tokens` (with a seven-day recovery copy), `shopkit:refresh-tokens` and a daily renewal schedule · encrypted at rest.
 
 **Admin API.** GraphQL with cost-based throttling, retries and bulk operations · REST (legacy) with rate limits, pagination and resource helpers.
 
@@ -200,7 +200,7 @@ More: [Tokens](docs/tokens.md) · [App proxy](docs/app-proxy.md) · [Hooks](docs
 | Webhook jobs | `on_webhook("topic", handler)` |
 | After-authenticate jobs | `on_install`, `on_login` |
 | Billable middleware, plans | `Subscribed`, `require_plan`, `BillingPlan` |
-| Expiring-token commands | `shopkit:migrate-tokens`, `shopkit:refresh-tokens` |
+| Expiring-token commands | `shopkit:migrate-tokens`, `shopkit:recover-token`, `shopkit:refresh-tokens` |
 
 The full map is in [Migrating from laravel-shopify](docs/migrating-from-laravel-shopify.md).
 

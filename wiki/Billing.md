@@ -35,7 +35,9 @@ Without a matching plan:
 
 The plan page is `https://admin.shopify.com/store/<store>/charges/<app handle>/pricing_plans`.
 
-Plan checks ask Shopify each time (`currentAppInstallation.activeSubscriptions`), so they are always current. Only `ACTIVE` subscriptions count; `FROZEN`, `PENDING`, `CANCELLED`, `DECLINED` and `EXPIRED` do not. Test subscriptions are refused unless `SHOPKIT_BILLING_ALLOW_TEST=true`, so a free test charge can never unlock a production app.
+Plan checks ask Shopify each time (`currentAppInstallation.activeSubscriptions`), so they are always current. Only `ACTIVE` subscriptions count; `FROZEN`, `PENDING`, `CANCELLED`, `DECLINED` and `EXPIRED` do not.
+
+A `FROZEN` subscription means Shopify paused billing because the store itself is frozen (usually an unpaid Shopify bill). The merchant already has a plan, so ShopKit does not send them to pick one again: `PlanResponse::Json` and `Subscribed` answer `402` with `{ "status": "frozen" }` and no plan URL, and `PlanResponse::Page` shows a short message. The subscription becomes `ACTIVE` again when the store is unfrozen. `check_plan` returns `PlanCheck::Frozen` for it. Test subscriptions are refused unless `SHOPKIT_BILLING_ALLOW_TEST=true`, so a free test charge can never unlock a production app.
 
 ## Free access
 
@@ -92,6 +94,28 @@ use shopkit::core::billing::legacy::record_usage;
 
 record_usage(shop.admin(), &line_item_id, "42 orders synced", "0.42", "USD", &idempotency_key).await?;
 ```
+
+### Discounts
+
+Shopify can take a percentage or a fixed amount off the recurring price, for a number of billing intervals or for good. Give a discount to everyone on a plan:
+
+```rust
+use shopkit::{BillingPlan, Discount};
+
+.plan(BillingPlan::monthly("Pro", "20.00", "USD").discount(Discount::percent(20).for_intervals(3)))
+```
+
+Or only to particular shops, such as partners or early customers. The lookup runs each time ShopKit creates a recurring charge; return `None` for the plan's own discount:
+
+```rust
+const PARTNERS: &[&str] = &["agency-store.myshopify.com", "early-bird.myshopify.com"];
+
+.discount_for(|shop, _plan| async move {
+    PARTNERS.contains(&shop.as_str()).then(|| Discount::percent(50).for_intervals(6))
+})
+```
+
+`Discount::percent(20)` is 20% off (ShopKit sends Shopify the fraction `0.2`). Without `for_intervals` the discount lasts as long as the subscription. A discount starts when the merchant approves the charge, and Shopify ends any trial at that point. One-time charges cannot be discounted.
 
 ### Upgrades and downgrades
 

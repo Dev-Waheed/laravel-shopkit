@@ -51,7 +51,9 @@ pub async fn doctor(console: &mut Console, shopkit: Inject<ShopKit>) -> laravel:
     }
 }
 
-/// Move shops with legacy non-expiring offline tokens to expiring tokens. One-way.
+/// Move shops with legacy non-expiring offline tokens to expiring tokens. One-way:
+/// Shopify revokes each legacy token it exchanges. ShopKit keeps a copy for seven days
+/// so `shopkit:recover-token` can restore a shop whose new token was lost.
 #[command("shopkit:migrate-tokens")]
 pub async fn migrate_tokens(
     /// Only list the shops that would be migrated.
@@ -96,6 +98,35 @@ pub async fn migrate_tokens(
         }
     }
     Ok(u8::from(failures > 0))
+}
+
+/// Recover a shop whose migrated token was lost, from the legacy token ShopKit kept
+/// before migrating. Works for seven days after the migration; for later losses the
+/// merchant must open the app again. Only run it for a shop whose token is broken.
+#[command("shopkit:recover-token")]
+pub async fn recover_token(
+    /// The shop, such as cool-store.myshopify.com.
+    shop: String,
+    console: &mut Console,
+    shopkit: Inject<ShopKit>,
+) -> laravel::Result<u8> {
+    let shop = ShopDomain::parse(&shop).map_err(|e| laravel::abort_with(422, e.to_string()))?;
+    match shopkit.tokens().recover_migration(&shop).await {
+        Ok(true) => {
+            console.info(format!("recovered {shop}"));
+            Ok(0)
+        }
+        Ok(false) => {
+            console.error(format!(
+                "{shop}: no legacy token from the last seven days; the merchant has to open the app to reconnect"
+            ));
+            Ok(1)
+        }
+        Err(error) => {
+            console.error(format!("{shop}: {error}"));
+            Ok(1)
+        }
+    }
 }
 
 /// Renew expiring tokens whose refresh token runs out soon, so shops that have not

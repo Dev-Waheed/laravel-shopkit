@@ -1,22 +1,33 @@
 name: Release
 
+# Run by hand (Actions -> Release -> Run workflow) once the crates are on crates.io
+# and CARGO_REGISTRY_TOKEN is set. Switch back to `push: branches: [main]` for
+# automatic release PRs after that.
 on:
-  workflow_dispatch: # run by hand once the crates are on crates.io
+  workflow_dispatch:
 
-permissions:
-  contents: write
-  pull-requests: write
-  id-token: write # crates.io trusted publishing
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
   release-plz:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write # tags and the release branch
+      pull-requests: write
+      id-token: write # crates.io trusted publishing
     steps:
-      - uses: actions/checkout@v5
+      # release-plz pushes the release branch and tags, so this checkout keeps its
+      # credentials; every other job drops them.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: release-plz/action@v0.5
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}

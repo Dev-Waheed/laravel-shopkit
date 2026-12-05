@@ -60,7 +60,18 @@ cargo run -- shopkit:migrate-tokens --queue        # one job per shop
 cargo run -- shopkit:migrate-tokens --shop my-store.myshopify.com
 ```
 
-Migration is one-way: Shopify revokes the legacy token once the new one is issued.
+Migration is one-way: Shopify revokes the legacy token once the new one is issued. So there is no rollback to the old token; what can go wrong is losing the *new* one (a failed write, a database restored from a backup taken before the migration). For that case:
+
+- ShopKit keeps an encrypted copy of each legacy token in `shopkit_legacy_token_backups` just before exchanging it, for seven days, and deletes it on uninstall.
+- For those seven days Shopify answers a retry with the original legacy token with the same token pair it issued the first time. `shopkit:recover-token <shop>` uses the copy to get that pair back:
+
+```shell
+cargo run -- shopkit:recover-token my-store.myshopify.com
+```
+
+Only run it for a shop whose token is broken: a shop that works may have refreshed its pair since. After seven days, the merchant has to open the app to reconnect.
+
+Before a bulk migration, back up your database and try `--shop` on one store first.
 
 ## Pinned tokens
 
@@ -72,7 +83,7 @@ Online tokens belong to one staff member and last about a day. Get one with `sho
 
 ## Storing tokens elsewhere
 
-ShopKit's `TokenStore` trait (in `shopkit-core`) has five required methods. Implement it to keep tokens in another place, such as a secrets manager, and pass it to `TokenManager::new` when you use `shopkit-core` directly. Encrypt tokens at rest and make `save_offline` a real compare-and-swap.
+ShopKit's `TokenStore` trait (in `shopkit-core`) has five required methods, plus optional `backup_legacy` and `legacy_backup` for migration recovery. Implement it to keep tokens in another place, such as a secrets manager, and pass it to `TokenManager::new` when you use `shopkit-core` directly. Encrypt tokens at rest and make `save_offline` a real compare-and-swap.
 
 ---
 <sub>This page is generated from [`docs/tokens.md`](https://github.com/Dev-Waheed/laravel-shopkit/blob/main/docs/tokens.md). Edit it there.</sub>

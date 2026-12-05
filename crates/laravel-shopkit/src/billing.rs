@@ -74,6 +74,10 @@ pub async fn require_plan(
             })?;
     match check {
         PlanCheck::Allowed(subscription) => Ok(subscription),
+        PlanCheck::Frozen(subscription) => {
+            tracing::info!(shop = %shop.shop(), plan = %subscription.name, "subscription is frozen");
+            Err(frozen_response(respond))
+        }
         PlanCheck::ChoosePlan(url) => Err(match respond {
             PlanResponse::Page => top_level_redirect(&url),
             PlanResponse::Json => {
@@ -85,6 +89,24 @@ pub async fn require_plan(
                 response
             }
         }),
+    }
+}
+
+/// What a shop with a `FROZEN` subscription gets: `402` with `{"status": "frozen"}` (no
+/// plan URL, so the frontend does not offer a second subscription), or a short page.
+fn frozen_response(respond: PlanResponse) -> Response {
+    const MESSAGE: &str =
+        "Billing for this app is paused because the store is frozen. It resumes when the store is active again.";
+    match respond {
+        PlanResponse::Json => {
+            (StatusCode::PAYMENT_REQUIRED, laravel::axum::Json(json!({ "status": "frozen", "message": MESSAGE })))
+                .into_response()
+        }
+        PlanResponse::Page => (
+            StatusCode::PAYMENT_REQUIRED,
+            laravel::axum::response::Html(format!("<!doctype html><meta charset=\"utf-8\"><p>{MESSAGE}</p>")),
+        )
+            .into_response(),
     }
 }
 
@@ -129,6 +151,9 @@ pub struct BillingPlan {
     pub trial_days: u32,
     /// Optional usage line item: `(capped amount, terms)`.
     pub usage: Option<(String, String)>,
+    /// Discount for everyone on this plan. A discount from
+    /// [`ShopKitServiceProvider::discount_for`](crate::ShopKitServiceProvider::discount_for) wins.
+    pub discount: Option<shopkit_core::billing::legacy::Discount>,
 }
 
 #[cfg(feature = "legacy-billing")]
@@ -142,6 +167,7 @@ impl BillingPlan {
             interval: Some(shopkit_core::billing::legacy::Interval::Every30Days),
             trial_days: 0,
             usage: None,
+            discount: None,
         }
     }
 
@@ -167,6 +193,13 @@ impl BillingPlan {
     /// Adds a usage line item with a cap.
     pub fn usage(mut self, capped_amount: &str, terms: &str) -> Self {
         self.usage = Some((capped_amount.to_owned(), terms.to_owned()));
+        self
+    }
+
+    /// Discounts this plan for everyone, such as `Discount::percent(20).for_intervals(3)`.
+    /// Recurring plans only; Shopify has no discount for one-time charges.
+    pub fn discount(mut self, discount: shopkit_core::billing::legacy::Discount) -> Self {
+        self.discount = Some(discount);
         self
     }
 }
@@ -217,7 +250,7 @@ pub mod routes {
             Some("next_cycle") => legacy::Replacement::NextCycle,
             _ => legacy::Replacement::Standard,
         };
-        match create_charge(&shop, &plan, &return_url, shopkit.settings().billing_test, replacement).await {
+        match create_charge(&shopkit, &shop, &plan, &return_url, shopkit.settings().billing_test, replacement).await {
             Ok((confirmation_url, _id)) => {
                 laravel::axum::Json(json!({ "confirmation_url": confirmation_url })).into_response()
             }
@@ -240,6 +273,7 @@ pub mod routes {
     }
 
     async fn create_charge(
+        shopkit: &ShopKit,
         shop: &VerifiedShop,
         plan: &BillingPlan,
         return_url: &str,
@@ -255,6 +289,11 @@ pub mod routes {
                     interval,
                     trial_days: plan.trial_days,
                     usage: plan.usage.clone(),
+                    discount: shopkit
+                        .hooks
+                        .discount_for(shop.shop(), &plan.name)
+                        .await
+                        .or_else(|| plan.discount.clone()),
                 };
                 legacy::create_subscription_replacing(shop.admin(), &core_plan, return_url, test, replacement).await
             }
@@ -273,8 +312,15 @@ pub mod routes {
         }
         let plan = shopkit.hooks.plans.iter().find(|p| p.name.eq_ignore_ascii_case(plan_name))?.clone();
         let return_url = return_url(shopkit, shop.shop(), &plan.name);
-        match create_charge(shop, &plan, &return_url, shopkit.settings().billing_test, legacy::Replacement::Standard)
-            .await
+        match create_charge(
+            shopkit,
+            shop,
+            &plan,
+            &return_url,
+            shopkit.settings().billing_test,
+            legacy::Replacement::Standard,
+        )
+        .await
         {
             Ok((confirmation_url, _)) => Some(top_level_redirect(&confirmation_url)),
             Err(error) => {

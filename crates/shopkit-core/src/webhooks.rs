@@ -191,11 +191,50 @@ pub fn topic_enum(topic: &str) -> String {
     topic.trim().replace(['/', '.'], "_").to_ascii_uppercase()
 }
 
+/// Reads `X-Shopify-Triggered-At` (RFC 3339, such as `2026-12-05T10:15:30.123Z` or with
+/// a `+05:00` offset) as unix seconds. `None` if it is not a timestamp.
+pub fn parse_triggered_at(value: &str) -> Option<i64> {
+    let value = value.trim();
+    let (date, rest) = value.split_once(['T', 't', ' '])?;
+    let mut date_parts = date.splitn(3, '-');
+    let year: i64 = date_parts.next()?.parse().ok()?;
+    let month: i64 = date_parts.next()?.parse().ok()?;
+    let day: i64 = date_parts.next()?.parse().ok()?;
+    let offset_at = rest.find(['Z', 'z', '+', '-']).unwrap_or(rest.len());
+    let (time, zone) = rest.split_at(offset_at);
+    let mut time_parts = time.splitn(3, ':');
+    let hour: i64 = time_parts.next()?.parse().ok()?;
+    let minute: i64 = time_parts.next()?.parse().ok()?;
+    let second: i64 = time_parts.next().unwrap_or("0").split('.').next()?.parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    let offset = match zone {
+        "" | "Z" | "z" => 0,
+        _ => {
+            let sign = if zone.starts_with('-') { -1 } else { 1 };
+            let (h, m) = zone[1..].split_once(':').unwrap_or((&zone[1..], "0"));
+            sign * (h.parse::<i64>().ok()? * 3600 + m.parse::<i64>().ok()? * 60)
+        }
+    };
+    // Days from the civil date (Howard Hinnant's algorithm).
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + hour * 3600 + minute * 60 + second - offset)
+}
+
 /// Subscribes one shop to `topics` over GraphQL, sending deliveries to `callback_url`.
 ///
 /// Prefer app-wide subscriptions in `shopify.app.toml`; use this for topics only some
 /// shops need. A topic the shop is already subscribed to at this URL counts as done.
-/// Returns the topics that failed, with Shopify's message.
+/// Returns the topics that failed, with Shopify's message. A topic counts as failed when
+/// Shopify returns `userErrors`, returns no subscription, or the request itself fails;
+/// the other topics are still tried.
 pub async fn register_subscriptions(
     admin: &crate::graphql::AdminClient,
     topics: &[String],
@@ -208,23 +247,43 @@ pub async fn register_subscriptions(
   }
 }"#;
     let mut failed = Vec::new();
+    let mut request_failures = 0;
+    let mut last_error = None;
     for topic in topics {
-        let response = admin
+        let response = match admin
             .graphql(mutation)
             .variables(serde_json::json!({
                 "topic": topic_enum(topic),
                 "sub": { "callbackUrl": callback_url, "format": "JSON" },
             }))
             .send()
-            .await?;
-        for error in response.user_errors("webhookSubscriptionCreate") {
-            let message = error["message"].as_str().unwrap_or("unknown error").to_owned();
-            if !message.to_ascii_lowercase().contains("already been taken") {
-                failed.push((topic.clone(), message));
+            .await
+        {
+            Ok(response) => response,
+            Err(error) => {
+                failed.push((topic.clone(), error.to_string()));
+                request_failures += 1;
+                last_error = Some(error);
+                continue;
             }
+        };
+        let errors = response.user_errors("webhookSubscriptionCreate");
+        if !errors.is_empty() {
+            for error in errors {
+                let message = error["message"].as_str().unwrap_or("unknown error").to_owned();
+                if !message.to_ascii_lowercase().contains("already been taken") {
+                    failed.push((topic.clone(), message));
+                }
+            }
+        } else if response.data["webhookSubscriptionCreate"]["webhookSubscription"]["id"].as_str().is_none() {
+            failed.push((topic.clone(), "Shopify returned no subscription".to_owned()));
         }
     }
-    Ok(failed)
+    // Every request failed (Shopify unreachable, token revoked): report that instead.
+    match last_error {
+        Some(error) if request_failures == topics.len() => Err(error),
+        _ => Ok(failed),
+    }
 }
 
 /// Adds storefront script tags over GraphQL (`scriptTagCreate`). Script tags are legacy:
@@ -260,5 +319,23 @@ mod topic_tests {
     fn topic_enums() {
         assert_eq!(super::topic_enum("orders/create"), "ORDERS_CREATE");
         assert_eq!(super::topic_enum("app_subscriptions/update"), "APP_SUBSCRIPTIONS_UPDATE");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_triggered_at;
+
+    #[test]
+    fn triggered_at_is_read_as_unix_seconds() {
+        assert_eq!(parse_triggered_at("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_triggered_at("2026-12-05T10:15:30Z"), Some(1_796_465_730));
+        assert_eq!(parse_triggered_at("2026-12-05T10:15:30.987654Z"), Some(1_796_465_730), "fractions are dropped");
+        assert_eq!(parse_triggered_at("2026-12-05T15:15:30+05:00"), Some(1_796_465_730));
+        assert_eq!(parse_triggered_at("2026-12-05T05:15:30-05:00"), Some(1_796_465_730));
+        assert_eq!(parse_triggered_at("2024-02-29T00:00:00Z"), Some(1_709_164_800), "leap day");
+        assert_eq!(parse_triggered_at("not a date"), None);
+        assert_eq!(parse_triggered_at("2026-13-05T10:15:30Z"), None);
+        assert_eq!(parse_triggered_at(""), None);
     }
 }

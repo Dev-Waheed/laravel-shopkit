@@ -227,11 +227,43 @@ impl TokenManager {
         if current.is_expiring() {
             return Ok(false);
         }
+        // Shopify revokes the legacy token on this exchange; keep a copy first so a lost
+        // result can be recovered (see `recover_migration`).
+        self.store.backup_legacy(shop, &current.access_token).await?;
         let fresh = self.client.migrate_legacy(&self.config, shop, &current.access_token, self.now()).await?;
         match self.store.save_offline(shop, &fresh, Some(current.version)).await? {
             SaveOutcome::Saved(_) => Ok(true),
-            SaveOutcome::Conflict => Ok(false),
+            SaveOutcome::Conflict => {
+                // Another process changed the token while we exchanged. If it did not
+                // end up expiring, ours is the only good copy, so keep it.
+                let latest = self.store.offline(shop).await?;
+                if latest.as_ref().is_some_and(OfflineToken::is_expiring) {
+                    Ok(false)
+                } else {
+                    self.store.save_offline(shop, &fresh, None).await?;
+                    Ok(true)
+                }
+            }
         }
+    }
+
+    /// Re-runs a lost legacy migration from the copy kept by the token store.
+    ///
+    /// For seven days Shopify answers a retry with the original legacy token with the
+    /// same token pair it issued the first time. Use this for a shop whose migrated token
+    /// was lost (a failed write, a database restored from before the migration): it
+    /// saves that pair again. Do not run it for shops that work, since their pair may
+    /// have been refreshed since. Returns `false` when there is no usable copy.
+    pub async fn recover_migration(&self, shop: &ShopDomain) -> Result<bool, TokenError> {
+        if self.store.is_pinned(shop) {
+            return Ok(false);
+        }
+        let lock = self.lock_for(shop);
+        let _guard = lock.lock().await;
+        let Some(legacy) = self.store.legacy_backup(shop).await? else { return Ok(false) };
+        let fresh = self.client.migrate_legacy(&self.config, shop, &legacy, self.now()).await?;
+        self.store.save_offline(shop, &fresh, None).await?;
+        Ok(true)
     }
 
     /// A staff member's online token, from the store or by token exchange.

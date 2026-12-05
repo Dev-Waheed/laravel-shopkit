@@ -175,9 +175,52 @@ impl TokenStore for DatabaseTokenStore {
             .delete()
             .await
             .map_err(store_err)?;
+        db::table("shopkit_legacy_token_backups")
+            .filter(col("shop_domain").eq(shop.as_str()))
+            .delete()
+            .await
+            .map_err(store_err)?;
         Ok(())
     }
+
+    async fn backup_legacy(&self, shop: &ShopDomain, legacy_token: &Secret) -> Result<(), StoreError> {
+        let now = unix_now();
+        // Copies past Shopify's retry window are useless secrets; drop them.
+        db::table("shopkit_legacy_token_backups")
+            .filter(col("backed_up_at").lt(now - LEGACY_RETRY_WINDOW_SECS))
+            .delete()
+            .await
+            .map_err(store_err)?;
+        let access = encrypt(legacy_token)?;
+        let inserted = db::table("shopkit_legacy_token_backups")
+            .insert_or_ignore(values! { shop_domain: shop.as_str(), access_token: access.clone(), backed_up_at: now })
+            .await
+            .map_err(store_err)?;
+        if inserted == 0 {
+            db::table("shopkit_legacy_token_backups")
+                .filter(col("shop_domain").eq(shop.as_str()))
+                .update(values! { access_token: access, backed_up_at: now })
+                .await
+                .map_err(store_err)?;
+        }
+        Ok(())
+    }
+
+    async fn legacy_backup(&self, shop: &ShopDomain) -> Result<Option<Secret>, StoreError> {
+        let access: Option<String> = db::table("shopkit_legacy_token_backups")
+            .filter(
+                col("shop_domain").eq(shop.as_str()) & col("backed_up_at").ge(unix_now() - LEGACY_RETRY_WINDOW_SECS),
+            )
+            .use_write_connection()
+            .value("access_token")
+            .await
+            .map_err(store_err)?;
+        access.as_deref().map(decrypt).transpose()
+    }
 }
+
+/// How long Shopify replays a legacy-token migration for a retry: seven days.
+const LEGACY_RETRY_WINDOW_SECS: i64 = 7 * 86_400;
 
 /// Records webhook IDs in `shopkit_webhook_receipts`, relying on its unique index.
 #[derive(Debug, Default, Clone, Copy)]
@@ -197,7 +240,16 @@ impl ReceiptStore for DatabaseReceiptStore {
             })
             .await
             .map_err(store_err)?;
-        Ok(if inserted == 1 { Receipt::New } else { Receipt::Duplicate })
+        if inserted == 1 {
+            return Ok(Receipt::New);
+        }
+        // A delivery we answered with an error is Shopify's to retry: take it back once.
+        let reclaimed = db::table("shopkit_webhook_receipts")
+            .filter(col("webhook_id").eq(webhook.webhook_id.as_str()) & col("status").eq("failed"))
+            .update(values! { status: "received", received_at: unix_now() })
+            .await
+            .map_err(store_err)?;
+        Ok(if reclaimed == 1 { Receipt::New } else { Receipt::Duplicate })
     }
 }
 
@@ -210,30 +262,56 @@ pub(crate) async fn mark_receipt(webhook_id: &str, status: &str) -> laravel::Res
     Ok(())
 }
 
-/// The status of an installed or uninstalled shop.
-pub(crate) async fn set_shop_status(shop: &ShopDomain, status: &str) -> laravel::Result<()> {
+/// Sets a shop's status and returns whether this call changed it.
+///
+/// `uninstalled` and `redacted` only count once: when two deliveries of the same event
+/// race (Shopify can send `app/uninstalled` more than once, with different webhook IDs),
+/// the database lets exactly one of them make the change, so uninstall hooks run once.
+/// `installed` always counts, since a reinstall is a new install.
+pub(crate) async fn set_shop_status(shop: &ShopDomain, status: &str) -> laravel::Result<bool> {
     let now = unix_now();
     let laravel_now = laravel::now().timestamp();
     db::table("shopkit_shops")
         .insert_or_ignore(values! {
             domain: shop.as_str(),
-            status: status,
+            status: "new",
             created_at: laravel_now,
             updated_at: laravel_now,
         })
         .await?;
-    let row = db::table("shopkit_shops").filter(col("domain").eq(shop.as_str()));
-    match status {
-        "installed" => {
-            row.update(
-                values! { status: status, installed_at: now, uninstalled_at: None::<i64>, updated_at: laravel_now },
-            )
-            .await?
-        }
-        "uninstalled" => row.update(values! { status: status, uninstalled_at: now, updated_at: laravel_now }).await?,
-        _ => row.update(values! { status: status, redacted_at: now, updated_at: laravel_now }).await?,
-    };
-    Ok(())
+    let this_shop = col("domain").eq(shop.as_str());
+    let changed =
+        match status {
+            "installed" => db::table("shopkit_shops")
+                .filter(this_shop)
+                .update(
+                    values! { status: status, installed_at: now, uninstalled_at: None::<i64>, updated_at: laravel_now },
+                )
+                .await?,
+            "uninstalled" => {
+                db::table("shopkit_shops")
+                    .filter(this_shop & col("status").ne(status) & col("status").ne("redacted"))
+                    .update(values! { status: status, uninstalled_at: now, updated_at: laravel_now })
+                    .await?
+            }
+            _ => {
+                db::table("shopkit_shops")
+                    .filter(this_shop & col("status").ne(status))
+                    .update(values! { status: status, redacted_at: now, updated_at: laravel_now })
+                    .await?
+            }
+        };
+    Ok(changed > 0)
+}
+
+/// When the shop was last installed (unix seconds), if ShopKit has seen it.
+pub(crate) async fn installed_at(shop: &ShopDomain) -> laravel::Result<Option<i64>> {
+    let value: Option<Option<i64>> = db::table("shopkit_shops")
+        .filter(col("domain").eq(shop.as_str()))
+        .use_write_connection()
+        .value("installed_at")
+        .await?;
+    Ok(value.flatten())
 }
 
 /// Records a subscription or one-time charge, from a billing return or the

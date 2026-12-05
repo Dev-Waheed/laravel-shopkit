@@ -11,7 +11,9 @@ use laravel::prelude::*;
 use laravel::testing::prelude::*;
 use serde_json::{Value, json};
 use shopkit::{EmbeddedPage, ShopDomain, ShopKitServiceProvider, Subscribed};
-use shopkit_testing::{CLIENT_ID, CLIENT_SECRET, FakeShopify, mint_session_token, signed_oauth_query, signed_webhook};
+use shopkit_testing::{
+    CLIENT_ID, CLIENT_SECRET, FakeShopify, mint_session_token, signed_oauth_query, signed_webhook, signed_webhook_at,
+};
 
 static UNINSTALLED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -58,6 +60,9 @@ fn configure(fake: &FakeShopify) -> ApplicationBuilder {
     });
     #[cfg(feature = "legacy-billing")]
     let provider = provider
+        .discount_for(|shop, _plan| async move {
+            (shop.as_str() == "vip.myshopify.com").then(|| shopkit::Discount::percent(50).for_intervals(3))
+        })
         .plan(shopkit::BillingPlan::monthly("Pro", "9.99", "USD").trial_days(7))
         .plan(shopkit::BillingPlan::one_time("Setup", "49.00", "USD"));
     Application::configure()
@@ -315,4 +320,114 @@ async fn legacy_billing_flow_verifies_shop_and_plan() {
         .assert_header("location", &format!("https://{SHOP}/admin/apps/{CLIENT_ID}"));
     let plan = app.scope(async || shopkit::shops::active_plan(&shop).await.unwrap()).await;
     assert_eq!(plan.as_deref(), Some("Pro"));
+}
+
+fn uninstall_count(shop: &str) -> usize {
+    UNINSTALLED.lock().unwrap().iter().filter(|s| s.as_str() == shop).count()
+}
+
+#[laravel::test]
+async fn repeated_uninstall_deliveries_run_the_hook_once() {
+    const SHOP: &str = "twice.myshopify.com";
+    let fake = FakeShopify::start().await;
+    fake.respond_with(|shop, body| shopify_api(shop, body, None));
+    let app = configure(&fake).create();
+    let token = app.scope(async || mint_session_token(SHOP, "1", now(), 60)).await;
+    app.get(format!("/?embedded=1&shop={SHOP}&id_token={token}")).await.assert_ok();
+
+    // Shopify can send the same uninstall twice, with different webhook IDs.
+    send_webhook(&app, "app/uninstalled", SHOP, "wh-twice-1", json!({})).await.assert_ok();
+    send_webhook(&app, "app/uninstalled", SHOP, "wh-twice-2", json!({})).await.assert_ok();
+    send_webhook(&app, "app/uninstalled", SHOP, "wh-twice-1", json!({})).await.assert_ok();
+    assert_eq!(uninstall_count(SHOP), 1);
+    let shop = ShopDomain::parse(SHOP).unwrap();
+    let status = app.scope(async || shopkit::shops::status(&shop).await.unwrap()).await;
+    assert_eq!(status.as_deref(), Some("uninstalled"));
+
+    // A reinstall followed by a new uninstall runs the hook again.
+    let token = app.scope(async || mint_session_token(SHOP, "1", now(), 60)).await;
+    app.get(format!("/?embedded=1&shop={SHOP}&id_token={token}")).await.assert_ok();
+    send_webhook(&app, "app/uninstalled", SHOP, "wh-twice-3", json!({})).await.assert_ok();
+    assert_eq!(uninstall_count(SHOP), 2);
+}
+
+#[laravel::test]
+async fn uninstall_sent_before_a_reinstall_keeps_the_new_tokens() {
+    const SHOP: &str = "late.myshopify.com";
+    let fake = FakeShopify::start().await;
+    fake.respond_with(|shop, body| shopify_api(shop, body, None));
+    let app = configure(&fake).create();
+    let token = app.scope(async || mint_session_token(SHOP, "1", now(), 60)).await;
+    app.get(format!("/?embedded=1&shop={SHOP}&id_token={token}")).await.assert_ok();
+
+    // Triggered an hour before this install, delivered now (a Shopify retry).
+    let triggered = app.scope(async || now() - 3600).await;
+    let (headers, body) = signed_webhook_at("app/uninstalled", SHOP, "wh-late", &json!({}), triggered);
+    let mut request = app.post("/api/shopkit/webhooks").body(body);
+    for (name, value) in headers {
+        request = request.header(&name, value);
+    }
+    request.await.assert_ok();
+
+    assert_eq!(uninstall_count(SHOP), 0);
+    let shop = ShopDomain::parse(SHOP).unwrap();
+    let status = app.scope(async || shopkit::shops::status(&shop).await.unwrap()).await;
+    assert_eq!(status.as_deref(), Some("installed"));
+    let installed = app.scope(async || shopkit::shops::installed().await.unwrap()).await;
+    assert!(installed.iter().any(|s| s.as_str() == SHOP), "tokens were kept");
+}
+
+#[laravel::test]
+async fn frozen_subscription_is_not_sent_to_pick_a_plan() {
+    let fake = FakeShopify::start().await;
+    fake.respond_with(|_, body| {
+        if body["query"].as_str().unwrap_or_default().contains("currentAppInstallation") {
+            json!({ "currentAppInstallation": { "activeSubscriptions": [
+                { "id": "gid://shopify/AppSubscription/9", "name": "Pro", "status": "FROZEN", "test": false }
+            ] } })
+        } else {
+            json!({})
+        }
+    });
+    let app = configure(&fake).create();
+    let token = app.scope(async || mint_session_token("frozen.myshopify.com", "1", now(), 60)).await;
+    let response = app.get("/api/reports").token(&token).await;
+    response.assert_status(402);
+    assert!(response.header("x-shopkit-plan-url").is_none(), "no second subscription offered");
+    assert_eq!(response.json()["status"], "frozen");
+}
+
+#[laravel::test]
+async fn embedded_page_accepts_extra_query_parameters() {
+    const SHOP: &str = "paged.myshopify.com";
+    let fake = FakeShopify::start().await;
+    fake.respond_with(|shop, body| shopify_api(shop, body, None));
+    let app = configure(&fake).create();
+    let token = app.scope(async || mint_session_token(SHOP, "1", now(), 60)).await;
+    // The admin keeps the app's own query string (pagination, filters) next to the
+    // signed parameters; the page is verified from the session token, not the query.
+    app.get(format!("/?embedded=1&shop={SHOP}&host=YWRtaW4&id_token={token}&page=2&sort=name&hmac=stale&timestamp=1"))
+        .await
+        .assert_ok()
+        .assert_see(SHOP);
+}
+
+#[cfg(feature = "legacy-billing")]
+#[laravel::test]
+async fn discount_lookup_applies_to_chosen_shops_only() {
+    let fake = FakeShopify::start().await;
+    fake.respond_with(|shop, body| shopify_api(shop, body, None));
+    let app = configure(&fake).create();
+
+    let vip = app.scope(async || mint_session_token("vip.myshopify.com", "1", now(), 60)).await;
+    app.get("/api/shopkit/billing/subscribe?plan=pro").token(&vip).await.assert_ok();
+    let vars = fake.last_variables().unwrap();
+    let discount = &vars["lineItems"][0]["plan"]["appRecurringPricingDetails"]["discount"];
+    assert_eq!(discount["value"]["percentage"], json!(0.5));
+    assert_eq!(discount["durationLimitInIntervals"], json!(3));
+
+    let other = app.scope(async || mint_session_token("cool.myshopify.com", "1", now(), 60)).await;
+    app.get("/api/shopkit/billing/subscribe?plan=pro").token(&other).await.assert_ok();
+    let vars = fake.last_variables().unwrap();
+    assert!(vars["lineItems"][0]["plan"]["appRecurringPricingDetails"].get("discount").is_none());
 }

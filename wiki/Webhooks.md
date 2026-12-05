@@ -11,7 +11,7 @@ All topics arrive at one endpoint: `POST /api/shopkit/webhooks`.
 
 1. **Verify.** The HMAC in `X-Shopify-Hmac-Sha256` is checked over the raw body bytes, in constant time. A bad or missing signature gets `401`.
 2. **Read headers.** Topic, shop domain and webhook ID are required (`400` without them).
-3. **Deduplicate.** The webhook ID (`X-Shopify-Webhook-Id`) is recorded with a unique index. A repeat delivery gets `200` and nothing else happens.
+3. **Deduplicate.** The webhook ID (`X-Shopify-Webhook-Id`) is recorded with a unique index. A repeat delivery gets `200` and nothing else happens. A delivery that ShopKit answered with `500` is let through once more, so Shopify's retry is not mistaken for a repeat.
 4. **Built-in effects** (below).
 5. **Queue your handlers** in a `ProcessWebhook` job, and answer `200` straight away.
 
@@ -44,7 +44,7 @@ uri = "https://your-app.example/api/shopkit/webhooks"
 
 | Topic | What ShopKit does |
 | --- | --- |
-| `app/uninstalled` | Deletes the shop's tokens and marks it `uninstalled`. Its data stays until `shop/redact`. Your `on_uninstall` handlers then run. |
+| `app/uninstalled` | Deletes the shop's tokens and marks it `uninstalled`. Its data stays until `shop/redact`. Your `on_uninstall` handlers then run, once: Shopify can deliver the same uninstall more than once with different webhook IDs, sometimes at the same moment, and only the delivery that changes the shop's status runs them. An uninstall triggered before the shop's latest install (`X-Shopify-Triggered-At`), such as a late retry after a quick reinstall, is ignored, so it cannot delete the new tokens. |
 | `shop/redact` | Deletes any remaining tokens and marks the shop `redacted`. Delete the shop's data in your handler. |
 | `app_subscriptions/update` | Records the subscription's name and status in `shopkit_subscriptions` and runs `on_plan_change` hooks. |
 | `app/scopes_update` | Stores the new scope list on the shop's token. |
@@ -86,7 +86,7 @@ App-wide subscriptions in `shopify.app.toml` are the recommended way. For topics
 ShopKitServiceProvider::new().register_webhooks(["orders/create", "inventory_levels/update"])
 ```
 
-You can also list them in `SHOPKIT_WEBHOOKS=orders/create,inventory_levels/update`. Each new shop is subscribed to these topics at your webhook URL right after its first token is stored. "Already subscribed" counts as success; other failures are logged.
+You can also list them in `SHOPKIT_WEBHOOKS=orders/create,inventory_levels/update`. Each new shop is subscribed to these topics at your webhook URL right after its first token is stored. "Already subscribed" counts as success. A topic counts as failed when Shopify returns `userErrors`, returns no subscription without saying why, or the request fails; the other topics are still tried, and each failure is logged with Shopify's message (`could not subscribe to a webhook topic`). Calling `shopkit::core::webhooks::register_subscriptions` yourself returns the failed topics.
 
 ## Deduplication and event IDs
 

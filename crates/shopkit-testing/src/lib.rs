@@ -111,6 +111,19 @@ pub fn mint_session_token_with(
 
 /// The headers and body of a signed webhook delivery.
 pub fn signed_webhook(topic: &str, shop: &str, webhook_id: &str, body: &Value) -> (Vec<(String, String)>, Vec<u8>) {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    signed_webhook_at(topic, shop, webhook_id, body, now)
+}
+
+/// [`signed_webhook`] with `X-Shopify-Triggered-At` set to `triggered_at` (unix seconds),
+/// for testing late or out-of-order deliveries.
+pub fn signed_webhook_at(
+    topic: &str,
+    shop: &str,
+    webhook_id: &str,
+    body: &Value,
+    triggered_at: i64,
+) -> (Vec<(String, String)>, Vec<u8>) {
     let bytes = body.to_string().into_bytes();
     let hmac = sign_webhook(&Secret::new(CLIENT_SECRET), &bytes);
     let headers = vec![
@@ -120,10 +133,26 @@ pub fn signed_webhook(topic: &str, shop: &str, webhook_id: &str, body: &Value) -
         ("X-Shopify-Webhook-Id".to_owned(), webhook_id.to_owned()),
         ("X-Shopify-Event-Id".to_owned(), format!("event-{webhook_id}")),
         ("X-Shopify-API-Version".to_owned(), "2026-10".to_owned()),
-        ("X-Shopify-Triggered-At".to_owned(), "2026-12-03T10:00:00Z".to_owned()),
+        ("X-Shopify-Triggered-At".to_owned(), rfc3339(triggered_at)),
         ("Content-Type".to_owned(), "application/json".to_owned()),
     ];
     (headers, bytes)
+}
+
+/// Unix seconds as `YYYY-MM-DDTHH:MM:SSZ` (Howard Hinnant's civil-from-days).
+fn rfc3339(unix: i64) -> String {
+    let days = unix.div_euclid(86_400);
+    let secs = unix.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", secs / 3600, secs % 3600 / 60, secs % 60)
 }
 
 fn encode(params: &[(String, String)]) -> String {
@@ -181,6 +210,9 @@ struct ShopState {
     refresh_token: Option<String>,
     access_valid: bool,
     issued: usize,
+    /// The legacy token this shop was migrated from and what Shopify answered, replayed
+    /// for a retry with the same legacy token (Shopify honours that for seven days).
+    migrated_from: Option<(String, Value)>,
 }
 
 struct Inner {
@@ -378,11 +410,26 @@ async fn token_endpoint(
                     axum::Json(issue(&inner, &shop, expiring)).into_response()
                 }
                 Some("urn:shopify:params:oauth:token-type:offline-access-token") => {
-                    let current = inner.shops.lock().unwrap().get(&shop).and_then(|s| s.access_token.clone());
+                    let (current, replay) = {
+                        let shops = inner.shops.lock().unwrap();
+                        let state = shops.get(&shop);
+                        let replay = state
+                            .and_then(|s| s.migrated_from.as_ref())
+                            .filter(|(legacy, _)| *legacy == subject)
+                            .map(|(_, answer)| answer.clone());
+                        (state.and_then(|s| s.access_token.clone()), replay)
+                    };
+                    if let Some(answer) = replay {
+                        return axum::Json(answer).into_response();
+                    }
                     if current.as_deref() != Some(subject.as_str()) {
                         return error(StatusCode::BAD_REQUEST, "invalid_subject_token");
                     }
-                    axum::Json(issue(&inner, &shop, true)).into_response()
+                    let answer = issue(&inner, &shop, true);
+                    if let Some(state) = inner.shops.lock().unwrap().get_mut(&shop) {
+                        state.migrated_from = Some((subject, answer.clone()));
+                    }
+                    axum::Json(answer).into_response()
                 }
                 _ => error(StatusCode::BAD_REQUEST, "invalid_request"),
             }

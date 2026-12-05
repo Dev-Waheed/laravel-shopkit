@@ -12,7 +12,7 @@ use shopkit_core::webhooks::{Receipt, VerifiedWebhook, WebhookError, WebhookHead
 use crate::extract::bounce_page;
 use crate::jobs::ProcessWebhook;
 use crate::service::ShopKit;
-use crate::store::{mark_receipt, set_shop_status, update_scopes, upsert_charge};
+use crate::store::{installed_at, mark_receipt, set_shop_status, update_scopes, upsert_charge};
 
 /// Path of the bounce page, inside the `web` group.
 pub fn bounce_path(prefix: &str) -> String {
@@ -76,12 +76,15 @@ pub async fn receive_webhook(shopkit: Inject<ShopKit>, headers: HeaderMap, body:
         }
     }
 
-    if let Err(error) = builtin_effects(&shopkit, &webhook).await {
-        tracing::error!(%error, topic = %webhook.topic, shop = %webhook.shop, "webhook handling failed");
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    }
+    let run_handlers = match builtin_effects(&shopkit, &webhook).await {
+        Ok(run_handlers) => run_handlers,
+        Err(error) => {
+            tracing::error!(%error, topic = %webhook.topic, shop = %webhook.shop, "webhook handling failed");
+            return failed(&webhook).await;
+        }
+    };
 
-    if shopkit.hooks.has_webhook_handler(&webhook.topic) {
+    if run_handlers && shopkit.hooks.has_webhook_handler(&webhook.topic) {
         let job = ProcessWebhook {
             topic: webhook.topic.clone(),
             shop: webhook.shop.as_str().to_owned(),
@@ -91,7 +94,7 @@ pub async fn receive_webhook(shopkit: Inject<ShopKit>, headers: HeaderMap, body:
         };
         if let Err(error) = job.dispatch().await {
             tracing::error!(%error, topic = %webhook.topic, "could not queue the webhook");
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            return failed(&webhook).await;
         }
     } else if let Err(error) = mark_receipt(&webhook.webhook_id, "processed").await {
         tracing::warn!(%error, "could not mark a webhook receipt");
@@ -99,23 +102,50 @@ pub async fn receive_webhook(shopkit: Inject<ShopKit>, headers: HeaderMap, body:
     StatusCode::OK.into_response()
 }
 
-async fn builtin_effects(shopkit: &ShopKit, webhook: &VerifiedWebhook) -> laravel::Result<()> {
+/// Answers `500` so Shopify retries, and lets the retry through the duplicate check.
+async fn failed(webhook: &VerifiedWebhook) -> Response {
+    if let Err(error) = mark_receipt(&webhook.webhook_id, "failed").await {
+        tracing::warn!(%error, "could not mark a webhook receipt");
+    }
+    StatusCode::INTERNAL_SERVER_ERROR.into_response()
+}
+
+/// ShopKit's own handling of a delivery. Returns whether the app's handlers should run.
+async fn builtin_effects(shopkit: &ShopKit, webhook: &VerifiedWebhook) -> laravel::Result<bool> {
     let shop = &webhook.shop;
     match webhook.topic.as_str() {
         topics::APP_UNINSTALLED => {
+            // A late delivery from before the latest install (Shopify retried it, or
+            // the merchant reinstalled quickly) must not delete the new tokens.
+            if let Some(triggered) =
+                webhook.triggered_at.as_deref().and_then(shopkit_core::webhooks::parse_triggered_at)
+                && let Some(installed) = installed_at(shop).await?
+                && triggered < installed
+            {
+                tracing::info!(%shop, "ignored an app/uninstalled from before the latest install");
+                return Ok(false);
+            }
             shopkit.manager.forget(shop).await.map_err(|e| laravel::abort_with(500, e.to_string()))?;
-            set_shop_status(shop, "uninstalled").await
+            // Shopify may deliver the same uninstall more than once, with different
+            // webhook IDs and at the same moment. Only the delivery that changes the
+            // status runs the app's uninstall handlers.
+            let changed = set_shop_status(shop, "uninstalled").await?;
+            if !changed {
+                tracing::info!(%shop, "app/uninstalled already handled");
+            }
+            Ok(changed)
         }
         topics::SHOP_REDACT => {
             shopkit.manager.forget(shop).await.map_err(|e| laravel::abort_with(500, e.to_string()))?;
-            set_shop_status(shop, "redacted").await
+            set_shop_status(shop, "redacted").await?;
+            Ok(true)
         }
         topics::APP_SUBSCRIPTIONS_UPDATE => {
             let sub = &webhook.payload["app_subscription"];
             let (Some(id), Some(name), Some(status)) =
                 (sub["admin_graphql_api_id"].as_str(), sub["name"].as_str(), sub["status"].as_str())
             else {
-                return Ok(());
+                return Ok(true);
             };
             let test = sub["test"].as_bool().unwrap_or(false);
             let status = status.to_ascii_uppercase();
@@ -129,14 +159,15 @@ async fn builtin_effects(shopkit: &ShopKit, webhook: &VerifiedWebhook) -> larave
                     status,
                 })
                 .await;
-            Ok(())
+            Ok(true)
         }
         topics::APP_SCOPES_UPDATE => {
-            let Some(current) = webhook.payload["current"].as_array() else { return Ok(()) };
+            let Some(current) = webhook.payload["current"].as_array() else { return Ok(true) };
             let scopes: Vec<&str> = current.iter().filter_map(|s| s.as_str()).collect();
-            update_scopes(shop, &scopes.join(",")).await
+            update_scopes(shop, &scopes.join(",")).await?;
+            Ok(true)
         }
-        _ => Ok(()),
+        _ => Ok(true),
     }
 }
 

@@ -51,7 +51,7 @@ pub async fn active_plan(shop: &ShopDomain) -> laravel::Result<Option<String>> {
 /// Records a shop as installed, for imports from another system. Normal installs are
 /// recorded automatically.
 pub async fn mark_installed(shop: &ShopDomain) -> laravel::Result<()> {
-    crate::store::set_shop_status(shop, "installed").await
+    crate::store::set_shop_status(shop, "installed").await.map(|_| ())
 }
 
 /// Lets a shop use the app without a plan (or takes that away). Grandfathered shops pass

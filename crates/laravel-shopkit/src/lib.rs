@@ -14,7 +14,7 @@
 //!   development stores, and legacy Billing API plans with the `legacy-billing` feature.
 //! - [`AppProxy`] for signed storefront requests, [`SingleStore`] for custom apps.
 //! - Hooks for install, uninstall, login, plan changes and any webhook topic.
-//! - `shopkit:doctor`, `shopkit:migrate-tokens` and `shopkit:refresh-tokens` commands.
+//! - `shopkit:doctor`, `shopkit:migrate-tokens`, `shopkit:recover-token` and `shopkit:refresh-tokens` commands.
 //!
 //! Guides: <https://github.com/Dev-Waheed/laravel-shopkit/tree/main/docs>
 //!
@@ -66,6 +66,8 @@ pub use extensions::{ExtensionRequest, FlowAction};
 pub use extract::{AppProxy, EmbeddedPage, SingleStore, VerifiedShop, top_level_redirect};
 pub use service::{InstallEvent, PlanEvent, ShopKit, WebhookEvent};
 pub use shopkit_core as core;
+#[cfg(feature = "legacy-billing")]
+pub use shopkit_core::billing::legacy::Discount;
 pub use shopkit_core::{AdminClient, GraphqlError, GraphqlResponse, Rest, RestError, RestResponse, ShopDomain};
 
 /// Registers ShopKit with a Laravel Rust application.
@@ -118,6 +120,25 @@ impl ShopKitServiceProvider {
     #[cfg(feature = "legacy-billing")]
     pub fn plan(mut self, plan: BillingPlan) -> Self {
         self.hooks.plans.push(plan);
+        self
+    }
+
+    /// Gives particular shops a discount when they subscribe, such as a partner or an
+    /// early customer. Called with the shop and the plan name each time ShopKit creates
+    /// a recurring charge; return `None` for the plan's own discount (if any).
+    ///
+    /// ```ignore
+    /// .discount_for(|shop, _plan| async move {
+    ///     (shop.as_str() == "partner-store.myshopify.com").then(|| Discount::percent(50).for_intervals(6))
+    /// })
+    /// ```
+    #[cfg(feature = "legacy-billing")]
+    pub fn discount_for<F, Fut>(mut self, lookup: F) -> Self
+    where
+        F: Fn(shopkit_core::shop::ShopDomain, String) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Option<shopkit_core::billing::legacy::Discount>> + Send + 'static,
+    {
+        self.hooks.set_discount_lookup(lookup);
         self
     }
 

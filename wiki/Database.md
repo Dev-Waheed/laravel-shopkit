@@ -7,7 +7,7 @@
 | Column | Type | Notes |
 | --- | --- | --- |
 | `domain` | string, unique | `my-store.myshopify.com` |
-| `status` | string | `installed`, `uninstalled` or `redacted` |
+| `status` | string | `installed`, `uninstalled` or `redacted` (`new` for a moment while the first row is written) |
 | `grandfathered` | boolean | Passes plan checks without a plan |
 | `installed_at`, `uninstalled_at`, `redacted_at` | bigint, nullable | Unix seconds |
 | `created_at`, `updated_at` | timestamps | |
@@ -37,6 +37,10 @@ One row per staff member per shop: `shop_domain`, `user_id`, encrypted `access_t
 | `topic`, `shop_domain` | |
 | `status` | `received`, `processed` or `failed` |
 | `received_at`, `processed_at` | Unix seconds |
+
+## `shopkit_legacy_token_backups`
+
+A copy of each legacy token taken just before it is migrated: `shop_domain` (unique), encrypted `access_token`, `backed_up_at` (unix seconds). Rows older than seven days are deleted on the next migration, and a shop's row on uninstall. Used only by `shopkit:recover-token`.
 
 ## `shopkit_subscriptions`
 

@@ -22,6 +22,16 @@ Moves shops from legacy non-expiring tokens to expiring tokens. One-way.
 | `--shop <domain>` | Only this shop |
 | `--queue` | Dispatch one `MigrateShopToken` job per shop instead of migrating now |
 
+## `shopkit:recover-token`
+
+Restores a shop whose migrated token was lost, from the legacy token ShopKit kept for seven days before migrating it (see [Tokens](Tokens#migrating-legacy-tokens)).
+
+```shell
+cargo run -- shopkit:recover-token my-store.myshopify.com
+```
+
+Only for a shop whose token is broken. Exits with `1` when there is no copy from the last seven days.
+
 ## `shopkit:refresh-tokens`
 
 Renews refresh tokens that expire soon, so shops that have not opened the app keep working.
@@ -37,7 +47,7 @@ Schedule it with `ShopKitServiceProvider::new().schedule_token_renewal()`.
 
 ## Exit codes
 
-All three exit with `0` on success and `1` when at least one shop or check failed, so they work in CI and cron alerts.
+All of them exit with `0` on success and `1` when at least one shop or check failed, so they work in CI and cron alerts.
 
 ---
 <sub>This page is generated from [`docs/commands.md`](https://github.com/Dev-Waheed/laravel-shopkit/blob/main/docs/commands.md). Edit it there.</sub>

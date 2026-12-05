@@ -19,7 +19,8 @@
 | Custom billing declined page | `SHOPKIT_BILLING_DECLINED_URL` |
 | App proxy middleware | `AppProxy` |
 | Script tags on install | `.register_script_tags([...])` |
-| Expiring-token migration and renewal commands | `shopkit:migrate-tokens`, `shopkit:refresh-tokens` |
+| Expiring-token migration and renewal commands | `shopkit:migrate-tokens`, `shopkit:refresh-tokens`; `shopkit:recover-token` for a lost migration |
+| Percentage discounts for particular merchants | `.discount_for(..)` or `BillingPlan::discount` (`legacy-billing`) |
 | Route prefix setting | `SHOPKIT_ROUTE_PREFIX` |
 | Manual routes (turning built-in routes off) | `SHOPKIT_DISABLED_ROUTES` |
 | Webhooks and script tags listed in config | `SHOPKIT_WEBHOOKS`, `SHOPKIT_SCRIPT_TAGS` |

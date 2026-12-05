@@ -31,3 +31,10 @@ Where the knowledge in this repository came from. See [CLEANROOM.md](CLEANROOM.m
 ## Changes after v0.1.0
 
 Add a row per change that used a new source.
+
+| Change | Sources | Accessed |
+| --- | --- | --- |
+| Parity pass with laravel-shopify fixes from Nov 4 to Dec 5, 2026: managed installs (v27.4.1, #527), webhook `userErrors` (v27.4.2, #528), signature checks after URL changes (v27.4.3), GraphQL billing (#531, issue #513), `FROZEN`/`EXPIRED` statuses (v27.5.0, #530), merchant discounts (issue #515), concurrent `app/uninstalled` and duplicate uninstall events (#538, #539), supply-chain hardening (#540), token-migration backup practice | Messages in the "Laravel Shopify" Discord (#general), which quote release titles and describe the bugs; issue and PR titles only. **No laravel-shopify source, tests or diffs were read.** Each item was checked against ShopKit's own code and implemented from Shopify's documentation | 2026-12-05 |
+| Subscription discounts | shopify.dev `AppSubscriptionDiscountInput`, `AppSubscriptionDiscountValueInput`, `AppSubscriptionDiscount` reference; shopify.dev/docs/apps/billing/purchase-adjustments/subscription-discounts | 2026-12-05 |
+| Migration recovery window | shopify.dev/changelog/more-resilient-token-exchanges-when-migrating-tokens-without-a-user-session; shopify.dev migrate-to-expiring-offline-access-tokens | 2026-12-05 |
+| Pinned action SHAs | `git ls-remote` of each action repository's tag or branch | 2026-12-05 |

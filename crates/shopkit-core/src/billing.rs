@@ -59,6 +59,10 @@ pub enum PlanCheck {
     Allowed(Subscription),
     /// The shop has no matching plan. Send the merchant to this URL.
     ChoosePlan(String),
+    /// The shop's matching subscription is `FROZEN`: Shopify paused billing because the
+    /// store itself is frozen (usually an unpaid Shopify bill). Do not send the merchant
+    /// to pick a plan again: they already have one, and it resumes when the store does.
+    Frozen(Subscription),
 }
 
 /// Checks that the shop has an `ACTIVE` subscription to one of `plans` (any plan when
@@ -71,16 +75,39 @@ pub async fn check_plan(
     allow_test: bool,
 ) -> Result<PlanCheck, GraphqlError> {
     let subscriptions = active_subscriptions(admin).await?;
-    Ok(decide(&subscriptions, plans, allow_test)
-        .map(PlanCheck::Allowed)
-        .unwrap_or_else(|| PlanCheck::ChoosePlan(pricing_page_url(admin.shop(), app_handle))))
+    Ok(classify(&subscriptions, plans, allow_test, || pricing_page_url(admin.shop(), app_handle)))
 }
 
+fn classify(
+    subscriptions: &[Subscription],
+    plans: &[&str],
+    allow_test: bool,
+    pricing_page: impl FnOnce() -> String,
+) -> PlanCheck {
+    if let Some(active) = find_with_status(subscriptions, plans, allow_test, "ACTIVE") {
+        return PlanCheck::Allowed(active);
+    }
+    if let Some(frozen) = find_with_status(subscriptions, plans, allow_test, "FROZEN") {
+        return PlanCheck::Frozen(frozen);
+    }
+    PlanCheck::ChoosePlan(pricing_page())
+}
+
+#[cfg(test)]
 fn decide(subscriptions: &[Subscription], plans: &[&str], allow_test: bool) -> Option<Subscription> {
+    find_with_status(subscriptions, plans, allow_test, "ACTIVE")
+}
+
+fn find_with_status(
+    subscriptions: &[Subscription],
+    plans: &[&str],
+    allow_test: bool,
+    status: &str,
+) -> Option<Subscription> {
     subscriptions
         .iter()
         .find(|s| {
-            s.status == "ACTIVE"
+            s.status.eq_ignore_ascii_case(status)
                 && (allow_test || !s.test)
                 && (plans.is_empty() || plans.iter().any(|p| p.eq_ignore_ascii_case(&s.name)))
         })
@@ -231,6 +258,87 @@ pub mod legacy {
         pub trial_days: u32,
         /// Optional usage line item: capped amount and terms.
         pub usage: Option<(String, String)>,
+        /// Optional discount on the recurring price.
+        pub discount: Option<Discount>,
+    }
+
+    /// A discount on the recurring part of a subscription (`appSubscriptionCreate`'s
+    /// `discount`). Use it for one merchant (a partner, an early customer) by returning
+    /// it from your app's discount lookup, or for everyone on a plan.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Discount {
+        /// What comes off each interval.
+        pub value: DiscountValue,
+        /// How many billing intervals it lasts. `None` means for as long as the
+        /// subscription runs.
+        pub intervals: Option<u32>,
+    }
+
+    /// The size of a [`Discount`].
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum DiscountValue {
+        /// A share of the price, from `0.0` to `1.0` (`0.2` is 20% off). Shopify takes
+        /// the fraction, not the whole number.
+        Percentage(f64),
+        /// A fixed amount off, such as `"5.00"`, in the plan's currency.
+        Amount(String),
+    }
+
+    impl Discount {
+        /// `percent`% off, such as `Discount::percent(20)` for 20% off. Values over 100
+        /// are capped at 100.
+        pub fn percent(percent: u32) -> Self {
+            Self { value: DiscountValue::Percentage(f64::from(percent.min(100)) / 100.0), intervals: None }
+        }
+
+        /// A fixed amount off each interval, such as `Discount::amount("5.00")`.
+        pub fn amount(amount: &str) -> Self {
+            Self { value: DiscountValue::Amount(amount.to_owned()), intervals: None }
+        }
+
+        /// Limits the discount to the first `intervals` billing intervals (at least 1).
+        pub fn for_intervals(mut self, intervals: u32) -> Self {
+            self.intervals = Some(intervals.max(1));
+            self
+        }
+
+        fn to_graphql(&self) -> Value {
+            let value = match &self.value {
+                DiscountValue::Percentage(share) => json!({ "percentage": share.clamp(0.0, 1.0) }),
+                // `AppSubscriptionDiscountValueInput.amount` is a bare Decimal in the plan's currency.
+                DiscountValue::Amount(amount) => json!({ "amount": amount }),
+            };
+            let mut discount = json!({ "value": value });
+            if let Some(intervals) = self.intervals {
+                discount["durationLimitInIntervals"] = json!(intervals);
+            }
+            discount
+        }
+    }
+
+    /// The `lineItems` input for `appSubscriptionCreate`.
+    pub(crate) fn line_items(plan: &Plan) -> Vec<Value> {
+        let interval = match plan.interval {
+            Interval::Every30Days => "EVERY_30_DAYS",
+            Interval::Annual => "ANNUAL",
+        };
+        let mut recurring = json!({
+            "price": { "amount": plan.amount, "currencyCode": plan.currency },
+            "interval": interval,
+        });
+        if let Some(discount) = &plan.discount {
+            recurring["discount"] = discount.to_graphql();
+        }
+        let mut items = vec![json!({ "plan": { "appRecurringPricingDetails": recurring } })];
+        if let Some((cap, terms)) = &plan.usage {
+            items.push(json!({
+                "plan": { "appUsagePricingDetails": {
+                    "cappedAmount": { "amount": cap, "currencyCode": plan.currency },
+                    "terms": terms,
+                }}
+            }));
+        }
+        items
     }
 
     /// Creates a subscription and returns `(confirmation_url, subscription_id)`. Send the
@@ -253,24 +361,7 @@ pub mod legacy {
         test: bool,
         replacement: Replacement,
     ) -> Result<(String, String), GraphqlError> {
-        let interval = match plan.interval {
-            Interval::Every30Days => "EVERY_30_DAYS",
-            Interval::Annual => "ANNUAL",
-        };
-        let mut line_items = vec![json!({
-            "plan": { "appRecurringPricingDetails": {
-                "price": { "amount": plan.amount, "currencyCode": plan.currency },
-                "interval": interval,
-            }}
-        })];
-        if let Some((cap, terms)) = &plan.usage {
-            line_items.push(json!({
-                "plan": { "appUsagePricingDetails": {
-                    "cappedAmount": { "amount": cap, "currencyCode": plan.currency },
-                    "terms": terms,
-                }}
-            }));
-        }
+        let line_items = line_items(plan);
         let mutation = r#"mutation ShopKitSubscribe($name: String!, $lineItems: [AppSubscriptionLineItemInput!]!, $returnUrl: URL!, $trialDays: Int, $test: Boolean, $replacementBehavior: AppSubscriptionReplacementBehavior) {
   appSubscriptionCreate(name: $name, lineItems: $lineItems, returnUrl: $returnUrl, trialDays: $trialDays, test: $test, replacementBehavior: $replacementBehavior) {
     confirmationUrl
@@ -465,6 +556,52 @@ mod tests {
         assert_eq!(decide(&subs, &["pro"], true).unwrap().name, "Pro");
         assert_eq!(decide(&subs, &["basic"], true), None, "frozen is not active");
         assert_eq!(decide(&subs, &[], true).unwrap().name, "Pro");
+    }
+
+    #[test]
+    fn frozen_plan_is_not_sent_to_the_pricing_page() {
+        let page = || "https://pricing".to_owned();
+        let frozen = vec![sub("Basic", "FROZEN", false)];
+        assert!(matches!(classify(&frozen, &["basic"], false, page), PlanCheck::Frozen(s) if s.name == "Basic"));
+        let mixed = vec![sub("Basic", "FROZEN", false), sub("Basic", "ACTIVE", false)];
+        assert!(matches!(classify(&mixed, &["basic"], false, page), PlanCheck::Allowed(s) if s.status == "ACTIVE"));
+        let expired = vec![sub("Basic", "EXPIRED", false), sub("Basic", "CANCELLED", false)];
+        assert!(matches!(classify(&expired, &[], false, page), PlanCheck::ChoosePlan(url) if url == "https://pricing"));
+        let lower = vec![sub("Basic", "active", false)];
+        assert!(matches!(classify(&lower, &[], false, page), PlanCheck::Allowed(_)), "status case does not matter");
+    }
+
+    #[cfg(feature = "legacy-billing")]
+    #[test]
+    fn subscription_line_items_carry_the_discount() {
+        use legacy::{Discount, Interval, Plan};
+        use serde_json::json;
+        let mut plan = Plan {
+            name: "Pro".into(),
+            amount: "20.00".into(),
+            currency: "USD".into(),
+            interval: Interval::Every30Days,
+            trial_days: 0,
+            usage: None,
+            discount: None,
+        };
+        let plain = legacy::line_items(&plan);
+        assert!(plain[0]["plan"]["appRecurringPricingDetails"].get("discount").is_none());
+
+        plan.discount = Some(Discount::percent(25).for_intervals(3));
+        let items = legacy::line_items(&plan);
+        let discount = &items[0]["plan"]["appRecurringPricingDetails"]["discount"];
+        assert_eq!(discount["value"]["percentage"], json!(0.25));
+        assert_eq!(discount["durationLimitInIntervals"], json!(3));
+
+        plan.discount = Some(Discount::amount("5.00"));
+        let items = legacy::line_items(&plan);
+        let discount = &items[0]["plan"]["appRecurringPricingDetails"]["discount"];
+        assert_eq!(discount["value"]["amount"], json!("5.00"));
+        assert!(discount.get("durationLimitInIntervals").is_none(), "no limit means every interval");
+
+        assert_eq!(Discount::percent(250).value, legacy::DiscountValue::Percentage(1.0));
+        assert_eq!(Discount::percent(10).for_intervals(0).intervals, Some(1));
     }
 
     #[test]
