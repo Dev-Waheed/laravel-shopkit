@@ -45,8 +45,9 @@ pub async fn doctor(console: &mut Console, shopkit: Inject<ShopKit>) -> laravel:
     console.line(toml_snippet(&config.api_version, &shopkit.webhook_url()));
     let host = config.app_url.host_str().unwrap_or("app.example.com");
     console.line(format!(
-        "# Required by January 1, 2027 if the app runs code on the online store (theme app\n\
-         # extension, app proxy pages). List what that code loads or calls; [] if nothing.\n\
+        "# Required from December 8, 2026 for public apps with a theme app extension, an app\n\
+         # proxy, online store script tags, write_themes or an open web pixel. List the servers\n\
+         # that storefront code calls; allowed_sources = [] if it calls none.\n\
          [network_access]\nallowed_sources = [\"https://{host}\"]\nallowed_navigation_hosts = [\"{host}\"]\n"
     ));
     console.line("Then run `shopify app deploy` and `shopify app security check`.");

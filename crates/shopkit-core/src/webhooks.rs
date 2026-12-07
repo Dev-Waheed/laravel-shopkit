@@ -176,7 +176,7 @@ pub fn toml_snippet(api_version: &str, endpoint: &str) -> String {
 api_version = "{api_version}"
 
 [[webhooks.subscriptions]]
-topics = ["app/uninstalled", "app/scopes_update"]
+topics = ["app/uninstalled", "app/scopes_update", "app_subscriptions/update"]
 uri = "{endpoint}"
 
 [[webhooks.subscriptions]]

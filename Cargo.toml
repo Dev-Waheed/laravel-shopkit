@@ -14,7 +14,7 @@ keywords = ["shopify", "laravel", "ecommerce", "webhooks", "oauth"]
 categories = ["web-programming", "authentication"]
 
 [workspace.dependencies]
-laravel = { package = "laravel-rust", version = "0.1", default-features = false }
+laravel = { package = "laravel-rust", version = "0.2", default-features = false }
 shopkit-core = { path = "crates/shopkit-core", version = "0.1.0" }
 shopkit-testing = { path = "crates/shopkit-testing", version = "0.1.0" }
 async-trait = "0.1"

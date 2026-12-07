@@ -14,6 +14,7 @@
 //!   development stores, and legacy Billing API plans with the `legacy-billing` feature.
 //! - [`AppProxy`] for signed storefront requests, [`SingleStore`] for custom apps.
 //! - Hooks for install, uninstall, login, plan changes and any webhook topic.
+//! - [`welcome`]: a starter home page that shows ShopKit is installed and working.
 //! - `shopkit:doctor`, `shopkit:migrate-tokens`, `shopkit:recover-token` and `shopkit:refresh-tokens` commands.
 //!
 //! Guides: <https://github.com/Dev-Waheed/laravel-shopkit/tree/main/docs>
@@ -57,12 +58,14 @@ pub mod routes;
 pub mod service;
 pub mod shops;
 pub mod store;
+pub mod welcome;
 
 #[cfg(feature = "legacy-billing")]
 pub use billing::BillingPlan;
 pub use billing::Subscribed;
 pub use config::ShopKitConfig;
 pub use extensions::{ExtensionRequest, FlowAction};
+pub use welcome::{welcome, welcome_page};
 pub use extract::{AppProxy, EmbeddedPage, SingleStore, VerifiedShop, top_level_redirect};
 pub use service::{InstallEvent, PlanEvent, ShopKit, WebhookEvent};
 pub use shopkit_core as core;
@@ -225,6 +228,8 @@ impl ShopKitServiceProvider {
     }
 }
 
+laravel::db::migrations!(fn migrations = "database/migrations");
+
 impl ServiceProvider for ShopKitServiceProvider {
     fn config(&self, config: &mut Config, env: &Env) {
         config.discover(env!("CARGO_CRATE_NAME"), env);
@@ -232,7 +237,7 @@ impl ServiceProvider for ShopKitServiceProvider {
 
     fn register(&self, app: &mut Registrar) {
         app.discover(env!("CARGO_CRATE_NAME"));
-        app.migrations().add(laravel::db::migrations!("database/migrations"));
+        app.migrations().add(migrations());
         // `?` on a Shopify call answers 502 Bad Gateway: the request was fine, Shopify
         // was not.
         app.errors()
