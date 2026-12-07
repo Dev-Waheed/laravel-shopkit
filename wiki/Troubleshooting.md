@@ -29,6 +29,7 @@ Your frontend sends `?shop=` or a shop header that does not match the session to
 
 - Is a queue worker running? Handlers run in a queued job.
 - Is the topic subscribed in `shopify.app.toml` (or with `register_webhooks`)?
+- Did the app URL change? Per-shop subscriptions move on the shop's next page load; run `shopkit:sync-webhooks` to move every shop now.
 - Check `shopkit_webhook_receipts` for the delivery and its status.
 
 ## `ReauthorizationRequired` errors in jobs

@@ -38,7 +38,7 @@ ShopKit is safe to run on many servers at once:
 
 ## Local development
 
-`shopify app dev` starts a tunnel and updates your app URLs. Set `SHOPIFY_APP_URL` to the tunnel URL it prints (or let the CLI write it to your `.env`). Laravel answers only the hosts in `APP_URL` in production, but checks nothing locally, so tunnels work.
+`shopify app dev` starts a tunnel and updates your app URLs. Set `SHOPIFY_APP_URL` to the tunnel URL it prints (or let the CLI write it to your `.env`). Laravel answers only the hosts in `APP_URL` in production, but checks nothing locally, so tunnels work. Each new tunnel is a new URL: per-shop webhook subscriptions follow it when you next open the app (see [Webhooks](webhooks.md#when-the-app-url-changes)).
 
 ## Rotating the client secret
 

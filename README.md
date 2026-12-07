@@ -102,7 +102,7 @@ pub async fn products(shop: VerifiedShop) -> laravel::Result<Json<serde_json::Va
 
 **Admin API.** GraphQL with cost-based throttling, retries and bulk operations · REST (legacy) with rate limits, pagination and resource helpers.
 
-**Webhooks.** Raw-body HMAC · dedupe by webhook ID, with retries of failed deliveries let through · fast `200` · handlers in queued jobs · uninstall handled once even when Shopify sends it twice, and never after a reinstall · redact, subscription and scope handling · per-shop registration that reports refused topics.
+**Webhooks.** Raw-body HMAC · dedupe by webhook ID, with retries of failed deliveries let through · fast `200` · handlers in queued jobs · uninstall handled once even when Shopify sends it twice, and never after a reinstall · redact, subscription and scope handling · per-shop registration that reports refused topics and follows the app to a new URL (`shopkit:sync-webhooks`).
 
 **Billing.** `Subscribed` and `require_plan` gates · Shopify-forced test charges accepted on dev and staff (review) stores · frozen subscriptions not sent to pick a plan again · free access for dev or staff stores · grandfathered shops · legacy recurring, annual, one-time, trials (one per shop), discounts for chosen shops, usage, upgrades and charge on install · a return route that trusts only a signed state and Shopify's record.
 

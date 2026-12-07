@@ -94,6 +94,15 @@ Renews refresh tokens that expire soon, so shops that have not opened the app ke
 
 Schedule it with `ShopKitServiceProvider::new().schedule_token_renewal()`.
 
+## `shopkit:sync-webhooks`
+
+Moves every installed shop's per-shop webhook subscriptions (`register_webhooks`, `SHOPKIT_WEBHOOKS`) to the current webhook URL, and prints that URL. Run it after the app's domain changes. Shops also sync when a merchant opens the app, but shops that do not open it keep getting deliveries at the old URL until then. See [Webhooks](webhooks.md#when-the-app-url-changes).
+
+| Option | Meaning |
+| --- | --- |
+| `--shop <domain>` | Only this shop |
+| `--queue` | Dispatch one `SyncWebhooks` job per shop |
+
 ## Exit codes
 
 All of them exit with `0` on success and `1` when at least one shop or check failed, so they work in CI and cron alerts.

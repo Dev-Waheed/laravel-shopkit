@@ -117,6 +117,14 @@ ShopKitServiceProvider::new().register_webhooks([
 
 A subscription with its own `uri` goes straight to Pub/Sub or EventBridge, so your `on_webhook` handlers never see it. Topics registered per shop are left out of the `shopify.app.toml` section that `shopkit:doctor` prints. Each new shop is subscribed to these topics at your webhook URL right after its first token is stored. "Already subscribed" counts as success. A topic counts as failed when Shopify returns `userErrors`, returns no subscription without saying why, or the request fails; the other topics are still tried, and each failure is logged with Shopify's message (`could not subscribe to a webhook topic`). Calling `shopkit::core::webhooks::register_subscriptions` yourself returns the failed topics.
 
+### When the app URL changes
+
+Per-shop subscriptions point at the webhook URL the app had when they were created. When that URL changes (a new `shopify app dev` tunnel, a new domain), ShopKit moves them:
+
+- Registration first lists the shop's subscriptions. A topic already at the current URL is skipped. A subscription that points at ShopKit's webhook path on another host is updated to the current URL (`webhookSubscriptionUpdate`) instead of getting a second subscription next to it. Subscriptions with their own `uri` (Pub/Sub, EventBridge) are never moved.
+- ShopKit remembers, per shop in the Laravel cache, the URL it last registered. When an embedded page loads and that URL differs from the current one, it queues `shopkit::jobs::SyncWebhooks` for the shop. Otherwise a page load costs one cache read.
+- Shops sync only when a merchant opens the app. After a domain change in production, run `shopkit:sync-webhooks` so shops that do not open the app move too (see [Commands](Commands#shopkitsync-webhooks)).
+
 ## Deduplication and event IDs
 
 - Use `event.webhook_id` to recognise a delivery. ShopKit already drops repeats.

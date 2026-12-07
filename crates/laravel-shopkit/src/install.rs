@@ -37,10 +37,11 @@ pub(crate) async fn finish_install(shopkit: &ShopKit, shop: &ShopDomain) {
 
 /// Subscribes the shop to the per-shop topics at the current webhook URL, moving
 /// subscriptions left on an old host. Once every topic is in place, remembers the URL so
-/// [`sync_webhooks_if_moved`] can tell when the app moves again.
-pub(crate) async fn register_webhooks(shopkit: &ShopKit, shop: &ShopDomain) {
+/// [`sync_webhooks_if_moved`] can tell when the app moves again. Returns whether every
+/// topic is in place; failures are logged.
+pub(crate) async fn register_webhooks(shopkit: &ShopKit, shop: &ShopDomain) -> bool {
     if shopkit.hooks.register_topics.is_empty() {
-        return;
+        return true;
     }
     let admin = shopkit.admin_for_installed(shop);
     let url = shopkit.webhook_url();
@@ -49,13 +50,18 @@ pub(crate) async fn register_webhooks(shopkit: &ShopKit, shop: &ShopDomain) {
             if let Err(error) = laravel::cache::put(&webhook_url_key(shop), &url, CACHE_FOREVER).await {
                 tracing::warn!(%error, %shop, "could not remember the webhook URL");
             }
+            true
         }
         Ok(failed) => {
             for (topic, message) in failed {
                 tracing::error!(%shop, %topic, %message, "could not subscribe to a webhook topic");
             }
+            false
         }
-        Err(error) => tracing::error!(%error, %shop, "could not register webhooks"),
+        Err(error) => {
+            tracing::error!(%error, %shop, "could not register webhooks");
+            false
+        }
     }
 }
 

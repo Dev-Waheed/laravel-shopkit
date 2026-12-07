@@ -249,6 +249,61 @@ async fn webhooks_follow_the_app_to_a_new_url() {
 }
 
 #[laravel::test]
+async fn sync_webhooks_command_moves_every_installed_shop() {
+    const SHOP: &str = "sync-all.myshopify.com";
+    static REFUSE: Mutex<bool> = Mutex::new(false);
+    let fake = FakeShopify::start().await;
+    let calls = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = calls.clone();
+    fake.respond_with(move |shop, body| {
+        let query = body["query"].as_str().unwrap_or_default();
+        if query.contains("webhookSubscriptions(") {
+            seen.lock().unwrap().push("list".to_owned());
+            return json!({ "webhookSubscriptions": {
+                "nodes": [{ "id": "gid://shopify/WebhookSubscription/5", "topic": "ORDERS_CREATE", "uri": "https://old.example/api/shopkit/webhooks" }],
+                "pageInfo": { "hasNextPage": false },
+            } });
+        }
+        if query.contains("webhookSubscriptionUpdate") {
+            seen.lock().unwrap().push("update".to_owned());
+            let errors = if *REFUSE.lock().unwrap() { json!([{ "field": ["uri"], "message": "Address is invalid" }]) } else { json!([]) };
+            return json!({ "webhookSubscriptionUpdate": { "webhookSubscription": { "id": "gid://shopify/WebhookSubscription/5" }, "userErrors": errors } });
+        }
+        shopify_api(shop, body, None)
+    });
+    let app = configure(&fake).create();
+    let token = app.scope(async || mint_session_token(SHOP, "1", now(), 60)).await;
+    app.get(format!("/?embedded=1&shop={SHOP}&id_token={token}")).await.assert_ok();
+
+    // Synced now, even though the cache says the shop is already at this URL.
+    calls.lock().unwrap().clear();
+    app.command("shopkit:sync-webhooks")
+        .await
+        .assert_successful()
+        .assert_output_contains("Webhook URL: https://app.example/api/shopkit/webhooks")
+        .assert_output_contains(&format!("synced {SHOP}"));
+    assert_eq!(*calls.lock().unwrap(), ["list", "update"]);
+
+    app.command("shopkit:sync-webhooks --shop other.myshopify.com")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("No installed shops.");
+
+    // A shop Shopify refuses fails the run.
+    *REFUSE.lock().unwrap() = true;
+    app.command(&format!("shopkit:sync-webhooks --shop {SHOP}")).await.assert_failed();
+    *REFUSE.lock().unwrap() = false;
+
+    // --queue leaves the work to the worker.
+    let queue = app.scope(async || laravel::queue::fake()).await;
+    app.command("shopkit:sync-webhooks --queue")
+        .await
+        .assert_successful()
+        .assert_output_contains(&format!("queued {SHOP}"));
+    queue.assert_pushed_where::<shopkit::jobs::SyncWebhooks>(|job| job.shop == SHOP);
+}
+
+#[laravel::test]
 async fn subscription_and_scope_webhooks_are_synced() {
     const SHOP: &str = "sync.myshopify.com";
     let fake = FakeShopify::start().await;

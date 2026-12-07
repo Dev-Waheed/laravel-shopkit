@@ -6,7 +6,7 @@ use laravel::db::{self, col};
 use shopkit_core::shop::ShopDomain;
 use shopkit_core::webhooks::{is_valid_topic, toml_snippet_for, topics};
 
-use crate::jobs::{MigrateShopToken, RenewShopToken};
+use crate::jobs::{MigrateShopToken, RenewShopToken, SyncWebhooks};
 use crate::service::ShopKit;
 
 /// Check ShopKit's settings and shopify.app.toml, and print what to put in shopify.app.toml.
@@ -295,6 +295,46 @@ pub async fn refresh_tokens(
                     console.error(format!("{shop}: {error}"));
                 }
             }
+        }
+    }
+    Ok(u8::from(failures > 0))
+}
+
+/// Move every installed shop's per-shop webhook subscriptions to the current webhook
+/// URL. Run it after the app's domain changes: shops sync on their next page load, but
+/// shops that do not open the app keep getting deliveries at the old URL until then.
+#[command("shopkit:sync-webhooks")]
+pub async fn sync_webhooks(
+    /// Only this shop.
+    #[arg(long)]
+    shop: Option<String>,
+    /// Queue one job per shop instead of syncing now.
+    #[arg(long)]
+    queue: bool,
+    console: &mut Console,
+    shopkit: Inject<ShopKit>,
+) -> laravel::Result<u8> {
+    if shopkit.hooks.register_topics.is_empty() {
+        console.info("No per-shop webhooks are registered (register_webhooks or SHOPKIT_WEBHOOKS).");
+        return Ok(0);
+    }
+    let shops = installed_shops(shop.as_deref()).await?;
+    if shops.is_empty() {
+        console.info("No installed shops.");
+        return Ok(0);
+    }
+    console.line(format!("Webhook URL: {}", shopkit.webhook_url()));
+    let mut failures = 0;
+    for domain in shops {
+        let Ok(shop) = ShopDomain::parse(&domain) else { continue };
+        if queue {
+            SyncWebhooks { shop: shop.to_string() }.dispatch().await?;
+            console.line(format!("queued {shop}"));
+        } else if crate::install::register_webhooks(&shopkit, &shop).await {
+            console.line(format!("synced {shop}"));
+        } else {
+            failures += 1;
+            console.error(format!("{shop}: could not sync every topic; see the log"));
         }
     }
     Ok(u8::from(failures > 0))

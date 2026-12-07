@@ -36,7 +36,7 @@ ShopKit is a toolkit for building Shopify apps with Laravel Rust. These guides t
 
 | Page | |
 | --- | --- |
-| [Commands](Commands) | `shopkit:doctor`, `shopkit:migrate-tokens`, `shopkit:recover-token`, `shopkit:refresh-tokens` |
+| [Commands](Commands) | `shopkit:doctor`, `shopkit:make-webhook`, `shopkit:migrate-tokens`, `shopkit:recover-token`, `shopkit:refresh-tokens`, `shopkit:sync-webhooks` |
 | [Routes](Routes) | Built-in routes and middleware |
 | [Database tables](Database) | The `shopkit_*` tables |
 | [Glossary](Glossary) | Shopify and ShopKit terms |
