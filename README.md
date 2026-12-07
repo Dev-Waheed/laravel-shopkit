@@ -240,7 +240,7 @@ The full map is in [Migrating from laravel-shopify](docs/migrating-from-laravel-
 | | Version |
 | :-- | :-- |
 | Rust | 1.99 or newer |
-| Laravel Rust (`laravel-rust`) | 0.1.x |
+| Laravel Rust (`laravel-rust`) | 0.2.x |
 | Database | PostgreSQL, MySQL/MariaDB or SQLite |
 | Shopify | A Partner app; Admin API `2026-10` by default |
 
@@ -250,7 +250,7 @@ The full map is in [Migrating from laravel-shopify](docs/migrating-from-laravel-
 
 Pull requests are welcome. ShopKit is written only from public documentation under a [clean‑room process](CLEANROOM.md), and every commit is signed off (`git commit -s`). Start with [CONTRIBUTING.md](CONTRIBUTING.md); coding agents should read [AGENTS.md](AGENTS.md). Found a vulnerability? Please report it privately, as described in [SECURITY.md](SECURITY.md).
 
-**Status:** `0.1` follows Laravel Rust `0.1.x`, which is in beta, so expect breaking changes until both reach `1.0`. See the [changelog](CHANGELOG.md).
+**Status:** `0.1` follows Laravel Rust `0.2.x`, which is in beta, so expect breaking changes until both reach `1.0`. See the [changelog](CHANGELOG.md).
 
 **Thanks** to [Kyon147/laravel-shopify](https://github.com/Kyon147/laravel-shopify) and [jeffersongoncalves/laravel-rust-shopify](https://github.com/jeffersongoncalves/laravel-rust-shopify), which inspired ShopKit's feature scope. ShopKit contains no code from either ([acknowledgements](ACKNOWLEDGEMENTS.md)).
 

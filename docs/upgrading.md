@@ -7,7 +7,7 @@ ShopKit uses [Semantic Versioning](https://semver.org/). Before `1.0`:
 - `0.x.y` → `0.x.(y+1)`: fixes and additions only. Safe to take.
 - `0.x` → `0.(x+1)`: may break APIs. Read the [changelog](../CHANGELOG.md) first.
 
-ShopKit `0.x` follows Laravel Rust `0.1.x` (`laravel-rust = "0.1"`), and CI runs nightly against the newest Laravel Rust release, so breaking changes there show up quickly.
+ShopKit `0.x` follows Laravel Rust `0.2.x` (`laravel-rust = "0.2"`), and CI runs nightly against the newest Laravel Rust release, so breaking changes there show up quickly.
 
 ## Minimum supported Rust version
 
