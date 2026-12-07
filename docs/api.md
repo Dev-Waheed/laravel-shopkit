@@ -26,6 +26,37 @@ let errors = response.user_errors("productUpdate");
 if !errors.is_empty() { /* show them to the merchant */ }
 ```
 
+### Typed data
+
+Deserialize `data` into your own type with `send_as`, or `data_as` on a response. A mismatch is `GraphqlError::Decode`.
+
+```rust
+#[derive(serde::Deserialize)]
+struct Data { shop: Shop }
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Shop { name: String, myshopify_domain: String }
+
+let data: Data = admin.graphql("{ shop { name myshopifyDomain } }").send_as().await?;
+```
+
+### Pagination
+
+`paginate` follows `pageInfo` and collects every node of one connection. The query takes an `$after: String` variable; the first argument is the path to the connection inside `data`, the second the most requests to make.
+
+```rust
+let pages = admin
+    .graphql("query($after: String) { products(first: 250, after: $after) { nodes { id title } pageInfo { hasNextPage endCursor } } }")
+    .paginate("products", 20)
+    .await?;
+for product in &pages.nodes { /* ... */ }
+if let Some(cursor) = pages.next_cursor {
+    // More pages remain: resume later with .variables(json!({ "after": cursor })).
+}
+```
+
+Connections that only select `edges { node }` work too.
+
 ### Rate limits
 
 Shopify limits GraphQL by query cost with a leaky bucket per shop. ShopKit:
@@ -33,7 +64,12 @@ Shopify limits GraphQL by query cost with a leaky bucket per shop. ShopKit:
 - records `extensions.cost.throttleStatus` after every call, per shop, for the whole process;
 - waits before sending when the bucket is known to be low (pass a better estimate with `.estimated_cost(200.0)` for heavy queries);
 - retries `THROTTLED` errors up to three times after the time the bucket needs to refill;
-- retries `429` using `Retry-After`, and `500`/`502`/`503`/`504` twice.
+- retries `429` using `Retry-After`, and `500`/`502`/`503`/`504` twice;
+- retries twice, after a short pause, when Shopify could not be reached at all (a connection error), for queries only. Mutations are not retried unless you call `.retry_transport_errors(true)`, because running them twice must be harmless.
+
+### Deprecation warnings
+
+When Shopify answers with `X-Shopify-API-Deprecated-Reason`, ShopKit logs a `tracing` warning with the API version and the reason, once per version and reason for the life of the process. Fix the field it names before the version is retired. The same applies to REST calls.
 
 ### Token refresh
 
@@ -41,13 +77,36 @@ If Shopify answers `401`, ShopKit refreshes the shop's token once and retries. A
 
 ### Bulk operations
 
+Bulk queries export large data sets in the background:
+
 ```rust
+use std::time::Duration;
+
 let id = admin.start_bulk_query("{ products { edges { node { id title } } } }").await?;
+
 // Later, from the bulk_operations/finish webhook or a polling job:
-if let Some(url) = admin.bulk_result_url(&id).await? {
-    // download the JSONL file
+let op = admin.wait_for_bulk_operation(&id, Duration::from_secs(5), Duration::from_secs(600)).await?;
+// or one check: admin.bulk_operation(&id).await? (None for an unknown ID)
+if let Some(url) = op.url.as_deref().or(op.partial_data_url.as_deref()) {
+    let mut lines = admin.bulk_results(url).await?;
+    while let Some(row) = lines.next().await? {
+        // Children of a connection come on their own lines with `__parentId`.
+    }
 }
 ```
+
+`BulkOperation` has `status` (`BulkStatus`, with `is_finished()`), `error_code`, `object_count`, `file_size`, `url`, `partial_data_url` (what was produced before a failure), `created_at` and `completed_at`. `bulk_result_url(&id)` still returns just the URL of a completed operation. `bulk_results` reads the file one line at a time, so large exports do not sit in memory; the URL must be `https` and no access token is sent with it.
+
+Bulk mutations run one mutation per line of variables. ShopKit uploads the variables as JSONL through `stagedUploadsCreate` (the access token never goes to the upload target) and then calls `bulkOperationRunMutation`:
+
+```rust
+let lines = vec![json!({ "input": { "title": "Mug" } }), json!({ "input": { "title": "Cup" } })];
+let id = admin
+    .start_bulk_mutation("mutation Call($input: ProductSetInput!) { productSet(input: $input) { product { id } userErrors { message } } }", &lines)
+    .await?;
+```
+
+The result file has one line per input line, with `__lineNumber`. Cancel a running operation with `admin.cancel_bulk_operation(&id).await?`, which returns the new status (usually `Canceling`).
 
 ## Storefront API
 
@@ -135,7 +194,7 @@ loop {
 
 ### REST rate limits and errors
 
-ShopKit slows down when `X-Shopify-Shop-Api-Call-Limit` is nearly full, retries `429` with `Retry-After` and server errors twice, and refreshes the token once on `401`.
+ShopKit slows down when `X-Shopify-Shop-Api-Call-Limit` is nearly full, retries `429` with `Retry-After` and server errors twice, and refreshes the token once on `401`. A `GET` that could not reach Shopify at all is retried twice after a short pause; `POST`, `PUT` and `DELETE` are not. Deprecation reasons are logged once, as for GraphQL.
 
 Errors come back as `RestError`. `RestError::Api { status, message }` flattens Shopify's field errors into one line, such as `title: can't be blank`. `RestError::InvalidPath` means the path tried to leave the Admin API (`..`, `//`, a query string); ShopKit never sends such a request.
 
@@ -149,7 +208,8 @@ Errors come back as `RestError`. `RestError::Api { status, message }` flattens S
 | `Unauthorized` | `401` after a refresh | The app was uninstalled or the token revoked |
 | `Forbidden` | `403` | Add the scope, or check the IP allowlist |
 | `Throttled` | Still throttled after retries | Reduce query cost or spread work across jobs |
-| `Errors(..)` | GraphQL `errors` array | Fix the query; the array has the details |
+| `Errors(..)` | GraphQL `errors` array, or `userErrors` from a bulk helper | Fix the query; the array has the details |
+| `Decode(..)` | `data` did not fit your type, or a bulk result line was not JSON | Match the type to the query |
 
 ## Getting the raw token
 

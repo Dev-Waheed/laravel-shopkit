@@ -23,6 +23,7 @@
 
 pub mod app_only;
 pub mod billing;
+pub mod bulk;
 pub mod clock;
 pub mod config;
 pub mod extensions;
@@ -42,7 +43,7 @@ pub mod tokens;
 pub mod webhooks;
 
 pub use config::{AppConfig, AppCredentials};
-pub use graphql::{AdminClient, GraphqlError, GraphqlResponse, Throttle};
+pub use graphql::{AdminClient, GraphqlError, GraphqlResponse, Paginated, Throttle};
 pub use manager::{Installed, TokenError, TokenManager};
 pub use rest::{Rest, RestError, RestResponse};
 pub use secret::Secret;

@@ -11,6 +11,8 @@
 //!
 //! Every call refreshes the token once on `401`, waits and retries on `429` and on
 //! `500`/`502`/`503`/`504` (twice), and slows down when the call-limit bucket is nearly full.
+//! A `GET` that could not reach Shopify at all is retried twice; other methods are not.
+//! `X-Shopify-API-Deprecated-Reason` is logged once per API version and reason.
 
 use std::time::Duration;
 
@@ -187,7 +189,7 @@ impl<'a> Rest<'a> {
         }
 
         let mut token = manager.fresh_offline(shop).await?;
-        let (mut refreshed, mut throttled, mut server_errors) = (false, 0u32, 0u32);
+        let (mut refreshed, mut throttled, mut server_errors, mut unreachable) = (false, 0u32, 0u32, 0u64);
         loop {
             let mut request = self
                 .client
@@ -201,9 +203,19 @@ impl<'a> Rest<'a> {
             if config.shop_base_override.is_some() {
                 request = request.header("x-shopkit-shop", shop.as_str());
             }
-            let response = request.send().await.map_err(|e| RestError::Transport(e.without_url().to_string()))?;
+            let response = match request.send().await {
+                Ok(response) => response,
+                // A GET that never reached Shopify (connect error) is safe to repeat.
+                Err(e) if method == Method::GET && e.is_connect() && unreachable < 2 => {
+                    unreachable += 1;
+                    tokio::time::sleep(Duration::from_millis(200 * unreachable)).await;
+                    continue;
+                }
+                Err(e) => return Err(RestError::Transport(e.without_url().to_string())),
+            };
             let status = response.status().as_u16();
             let headers = response.headers().clone();
+            crate::graphql::warn_if_deprecated(&headers, &config.api_version);
 
             match status {
                 401 if !refreshed => {
