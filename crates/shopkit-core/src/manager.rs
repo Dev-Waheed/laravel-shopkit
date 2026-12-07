@@ -62,6 +62,11 @@ pub struct TokenManager {
 /// stored; the version tells [`TokenManager::refresh`] which kind of token got a `401`.
 pub const APP_ONLY_VERSION: i64 = -1;
 
+/// When Shopify refuses a refresh token, how often and how long to re-read the store
+/// for a new token saved by another server that used the same refresh token first.
+const RIVAL_SAVE_POLLS: u32 = 20;
+const RIVAL_SAVE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+
 #[derive(Debug, Clone)]
 struct AppOnlyEntry {
     token: OfflineToken,
@@ -245,11 +250,17 @@ impl TokenManager {
         let fresh = match self.client.refresh(&self.config, shop, refresh_token, now).await {
             Ok(fresh) => fresh,
             Err(ExchangeError::InvalidRefreshToken) => {
-                // Another server may have used this refresh token a moment ago.
-                if let Some(latest) = self.store.offline(shop).await?
-                    && latest.version != current.version
-                {
-                    return Ok(latest);
+                // Another server may have used this refresh token a moment ago and not
+                // saved its new token yet: give it a short while before giving up.
+                for attempt in 0..=RIVAL_SAVE_POLLS {
+                    if let Some(latest) = self.store.offline(shop).await?
+                        && latest.version != current.version
+                    {
+                        return Ok(latest);
+                    }
+                    if attempt < RIVAL_SAVE_POLLS {
+                        tokio::time::sleep(RIVAL_SAVE_INTERVAL).await;
+                    }
                 }
                 return self.fall_back(shop, current.version, TokenError::ReauthorizationRequired(shop.clone())).await;
             }
