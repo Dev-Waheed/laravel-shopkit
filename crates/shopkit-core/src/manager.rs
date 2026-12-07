@@ -20,6 +20,12 @@ pub enum TokenError {
     /// embedded app (with a new session token) will install a new token.
     #[error("the refresh token for {0} can no longer be used; open the app in the Shopify admin to re-authorize")]
     ReauthorizationRequired(ShopDomain),
+    /// An application-only token was asked for, but no app key is configured. A server
+    /// setting, not something the merchant can fix.
+    #[error(
+        "application-only tokens need an app key: run `shopkit:app-key`, then set SHOPIFY_APP_KEY_ID and SHOPIFY_APP_PRIVATE_KEY (or SHOPIFY_APP_PRIVATE_KEY_PATH)"
+    )]
+    AppKeyMissing,
     /// The token endpoint failed.
     #[error(transparent)]
     Exchange(#[from] ExchangeError),
@@ -106,7 +112,7 @@ impl TokenManager {
                 return Ok(Installed { token, newly_installed: false });
             }
             Ok(_) => {}
-            Err(TokenError::NotInstalled(_) | TokenError::ReauthorizationRequired(_)) => {}
+            Err(TokenError::NotInstalled(_) | TokenError::ReauthorizationRequired(_) | TokenError::AppKeyMissing) => {}
             Err(other) => return Err(other),
         }
 
@@ -332,7 +338,8 @@ impl TokenManager {
     /// An application-only access token for an installed shop (needs `app_key` in the
     /// config). Cached in memory and renewed a few minutes before it expires. Use it
     /// directly for background work, or let [`fresh_offline`](Self::fresh_offline) fall
-    /// back to it when a shop's offline token stops working.
+    /// back to it when a shop's offline token stops working. Without an app key it
+    /// returns [`TokenError::AppKeyMissing`].
     pub async fn app_only_token(&self, shop: &ShopDomain) -> Result<OfflineToken, TokenError> {
         if let Some(entry) = self.app_only_entry(shop)
             && self.now() < entry.renew_at
@@ -352,7 +359,7 @@ impl TokenManager {
         {
             return Ok(entry.token);
         }
-        let key = self.config.app_key.clone().ok_or_else(|| TokenError::ReauthorizationRequired(shop.clone()))?;
+        let key = self.config.app_key.clone().ok_or(TokenError::AppKeyMissing)?;
         let fresh = self.client.app_only(&self.config, shop, &key, now).await?;
         let token = OfflineToken {
             access_token: fresh.access_token,
