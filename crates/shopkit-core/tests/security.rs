@@ -445,6 +445,68 @@ async fn refused_webhook_subscriptions_are_reported_as_failed() {
     assert!(failed[1].1.contains("no subscription"));
 }
 
+#[tokio::test]
+async fn webhook_subscriptions_left_on_an_old_host_are_moved() {
+    use shopkit_core::webhooks::{WebhookSubscription, register_subscriptions};
+    let h = harness().await;
+    h.install(SHOP).await;
+    let calls = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+    let seen = calls.clone();
+    h.fake.respond_with(move |_, body| {
+        let query = body["query"].as_str().unwrap_or_default();
+        if query.contains("webhookSubscriptions(") {
+            return json!({ "webhookSubscriptions": {
+                "nodes": [
+                    { "id": "gid://shopify/WebhookSubscription/1", "topic": "ORDERS_CREATE", "uri": "https://old-tunnel.example/api/shopkit/webhooks" },
+                    { "id": "gid://shopify/WebhookSubscription/2", "topic": "ORDERS_PAID", "uri": "https://app.example/api/shopkit/webhooks" },
+                    { "id": "gid://shopify/WebhookSubscription/3", "topic": "PRODUCTS_UPDATE", "uri": "https://other-app.example/hooks" },
+                    { "id": "gid://shopify/WebhookSubscription/4", "topic": "ORDERS_FULFILLED", "uri": "https://old-tunnel.example/api/shopkit/webhooks" },
+                ],
+                "pageInfo": { "hasNextPage": false, "endCursor": null },
+            } });
+        }
+        seen.lock().unwrap().push(body.clone());
+        let answer = json!({ "webhookSubscription": { "id": "gid://shopify/WebhookSubscription/9" }, "userErrors": [] });
+        if query.contains("webhookSubscriptionUpdate") {
+            json!({ "webhookSubscriptionUpdate": answer })
+        } else {
+            json!({ "webhookSubscriptionCreate": answer })
+        }
+    });
+    let subscriptions = [
+        WebhookSubscription::new("orders/create"),
+        WebhookSubscription::new("orders/paid"),
+        WebhookSubscription::new("products/update"),
+        WebhookSubscription::new("orders/fulfilled").uri("pubsub://project:orders"),
+    ];
+    let failed = register_subscriptions(&h.admin(SHOP), &subscriptions, "https://app.example/api/shopkit/webhooks")
+        .await
+        .unwrap();
+    assert!(failed.is_empty(), "{failed:?}");
+
+    let calls = calls.lock().unwrap().clone();
+    let summary: Vec<(bool, serde_json::Value)> = calls
+        .iter()
+        .map(|c| {
+            let update = c["query"].as_str().unwrap_or_default().contains("webhookSubscriptionUpdate");
+            (update, if update { c["variables"]["id"].clone() } else { c["variables"]["topic"].clone() })
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            // Same path on an old host: moved, not duplicated.
+            (true, json!("gid://shopify/WebhookSubscription/1")),
+            // Already at this URL: nothing sent. Another app's endpoint: left alone.
+            (false, json!("PRODUCTS_UPDATE")),
+            // Its own destination: never moved to ShopKit's endpoint.
+            (false, json!("ORDERS_FULFILLED")),
+        ]
+    );
+    assert_eq!(calls[0]["variables"]["sub"]["uri"], "https://app.example/api/shopkit/webhooks");
+    assert_eq!(calls[2]["variables"]["sub"]["uri"], "pubsub://project:orders");
+}
+
 async fn harness_with_app_key() -> (Harness, shopkit_core::app_only::AppKey) {
     let fake = FakeShopify::start().await;
     let key = shopkit_core::app_only::AppKey::generate("shopkit-test").unwrap();

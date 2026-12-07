@@ -100,3 +100,19 @@ impl FinishInstall {
         Ok(())
     }
 }
+
+/// Moves one shop's per-shop webhook subscriptions to the current webhook URL.
+#[derive(Queueable)]
+pub struct SyncWebhooks {
+    /// Shop domain, from the verified session token.
+    pub shop: String,
+}
+
+#[job(name = "shopkit.sync_webhooks")]
+impl SyncWebhooks {
+    async fn handle(self, shopkit: Inject<ShopKit>) -> laravel::Result<()> {
+        let shop = ShopDomain::parse(&self.shop).map_err(|e| laravel::abort_with(500, e.to_string()))?;
+        crate::install::register_webhooks(&shopkit, &shop).await;
+        Ok(())
+    }
+}

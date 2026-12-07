@@ -412,7 +412,9 @@ pub fn parse_triggered_at(value: &str) -> Option<i64> {
 /// Takes topics (`&["orders/create".to_owned()]`) or [`WebhookSubscription`]s with
 /// options. Prefer app-wide subscriptions in `shopify.app.toml`; use this for topics only
 /// some shops need. A topic the shop is already subscribed to at this URL counts as done.
-/// Returns the topics that failed, with Shopify's message. A topic counts as failed when
+/// A subscription that still points at the same webhook path on another host (the app
+/// moved, or a dev tunnel changed) is updated to `callback_url` instead of adding a
+/// second one. Returns the topics that failed, with Shopify's message. A topic counts as failed when
 /// Shopify returns `userErrors`, returns no subscription, or the request itself fails;
 /// the other topics are still tried.
 pub async fn register_subscriptions<S>(
@@ -429,21 +431,52 @@ where
     userErrors { field message }
   }
 }"#;
+    let update = r#"mutation ShopKitResubscribe($id: ID!, $sub: WebhookSubscriptionInput!) {
+  webhookSubscriptionUpdate(id: $id, webhookSubscription: $sub) {
+    webhookSubscription { id }
+    userErrors { field message }
+  }
+}"#;
+    let subscriptions: Vec<WebhookSubscription> = subscriptions.iter().cloned().map(Into::into).collect();
+    let existing = match existing_subscriptions(admin, &subscriptions).await {
+        Ok(existing) => existing,
+        Err(error) => {
+            tracing::warn!(%error, "could not list webhook subscriptions; creating them");
+            Vec::new()
+        }
+    };
     let mut failed = Vec::new();
     let mut request_failures = 0;
     let mut last_error = None;
-    for subscription in subscriptions {
-        let subscription: WebhookSubscription = subscription.clone().into();
+    for subscription in &subscriptions {
         let topic = &subscription.topic;
-        let response = match admin
-            .graphql(mutation)
-            .variables(serde_json::json!({
-                "topic": topic_enum(topic),
-                "sub": subscription.input(callback_url),
-            }))
-            .send()
-            .await
-        {
+        let target = subscription.uri.as_deref().unwrap_or(callback_url);
+        let same_topic = |s: &&(String, String, String)| s.1 == topic_enum(topic);
+        if existing.iter().filter(same_topic).any(|s| s.2 == target) {
+            continue;
+        }
+        // Only subscriptions to ShopKit's own endpoint follow the app to a new host.
+        let moved = subscription
+            .uri
+            .is_none()
+            .then(|| existing.iter().filter(same_topic).find(|s| same_path(&s.2, callback_url)))
+            .flatten();
+        let (operation, request) = match moved {
+            Some((id, _, _)) => (
+                "webhookSubscriptionUpdate",
+                admin
+                    .graphql(update)
+                    .variables(serde_json::json!({ "id": id, "sub": subscription.input(callback_url) })),
+            ),
+            None => (
+                "webhookSubscriptionCreate",
+                admin.graphql(mutation).variables(serde_json::json!({
+                    "topic": topic_enum(topic),
+                    "sub": subscription.input(callback_url),
+                })),
+            ),
+        };
+        let response = match request.send().await {
             Ok(response) => response,
             Err(error) => {
                 failed.push((topic.clone(), error.to_string()));
@@ -452,7 +485,7 @@ where
                 continue;
             }
         };
-        let errors = response.user_errors("webhookSubscriptionCreate");
+        let errors = response.user_errors(operation);
         if !errors.is_empty() {
             for error in errors {
                 let message = error["message"].as_str().unwrap_or("unknown error").to_owned();
@@ -460,7 +493,7 @@ where
                     failed.push((topic.clone(), message));
                 }
             }
-        } else if response.data["webhookSubscriptionCreate"]["webhookSubscription"]["id"].as_str().is_none() {
+        } else if response.data[operation]["webhookSubscription"]["id"].as_str().is_none() {
             failed.push((topic.clone(), "Shopify returned no subscription".to_owned()));
         }
     }
@@ -469,6 +502,44 @@ where
         Some(error) if request_failures == subscriptions.len() => Err(error),
         _ => Ok(failed),
     }
+}
+
+/// The shop's subscriptions to `subscriptions`' topics, as `(id, topic enum, uri)`.
+async fn existing_subscriptions(
+    admin: &crate::graphql::AdminClient,
+    subscriptions: &[WebhookSubscription],
+) -> Result<Vec<(String, String, String)>, crate::graphql::GraphqlError> {
+    let query = r#"query ShopKitSubscriptions($topics: [WebhookSubscriptionTopic!], $after: String) {
+  webhookSubscriptions(first: 100, topics: $topics, after: $after) {
+    nodes { id topic uri }
+    pageInfo { hasNextPage endCursor }
+  }
+}"#;
+    let topics: Vec<String> = subscriptions.iter().map(|s| topic_enum(&s.topic)).collect();
+    let mut found = Vec::new();
+    let mut after = Value::Null;
+    loop {
+        let response =
+            admin.graphql(query).variables(serde_json::json!({ "topics": topics, "after": after })).send().await?;
+        let page = &response.data["webhookSubscriptions"];
+        found.extend(page["nodes"].as_array().into_iter().flatten().filter_map(|node| {
+            Some((
+                node["id"].as_str()?.to_owned(),
+                node["topic"].as_str()?.to_owned(),
+                node["uri"].as_str()?.to_owned(),
+            ))
+        }));
+        if page["pageInfo"]["hasNextPage"].as_bool() != Some(true) {
+            return Ok(found);
+        }
+        after = page["pageInfo"]["endCursor"].clone();
+    }
+}
+
+/// Whether two HTTPS URLs have the same path, whatever their host.
+fn same_path(a: &str, b: &str) -> bool {
+    let path = |url: &str| url.strip_prefix("https://").and_then(|rest| rest.find('/').map(|i| rest[i..].to_owned()));
+    matches!((path(a), path(b)), (Some(a), Some(b)) if a == b)
 }
 
 /// Deletes the app's storefront script tags from one shop and returns how many it

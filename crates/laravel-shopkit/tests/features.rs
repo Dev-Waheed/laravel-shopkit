@@ -193,6 +193,62 @@ async fn new_installs_are_subscribed_to_registered_topics() {
 }
 
 #[laravel::test]
+async fn webhooks_follow_the_app_to_a_new_url() {
+    const SHOP: &str = "moved.myshopify.com";
+    static OLD_URL: Mutex<&str> = Mutex::new("https://old-tunnel.example/api/shopkit/webhooks");
+    let fake = FakeShopify::start().await;
+    let calls = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = calls.clone();
+    fake.respond_with(move |shop, body| {
+        let query = body["query"].as_str().unwrap_or_default();
+        if query.contains("webhookSubscriptions(") {
+            seen.lock().unwrap().push("list".to_owned());
+            return json!({ "webhookSubscriptions": {
+                "nodes": [{ "id": "gid://shopify/WebhookSubscription/5", "topic": "ORDERS_CREATE", "uri": *OLD_URL.lock().unwrap() }],
+                "pageInfo": { "hasNextPage": false },
+            } });
+        }
+        if query.contains("webhookSubscriptionUpdate") {
+            seen.lock().unwrap().push(format!("update {}", body["variables"]["sub"]["uri"].as_str().unwrap_or_default()));
+            return json!({ "webhookSubscriptionUpdate": { "webhookSubscription": { "id": "gid://shopify/WebhookSubscription/5" }, "userErrors": [] } });
+        }
+        if query.contains("webhookSubscriptionCreate") {
+            seen.lock().unwrap().push("create".to_owned());
+        }
+        shopify_api(shop, body, None)
+    });
+    let app = configure(&fake).create();
+    let token = app.scope(async || mint_session_token(SHOP, "1", now(), 60)).await;
+    let page = format!("/?embedded=1&shop={SHOP}&id_token={token}");
+
+    // The install finds the subscription a dev tunnel left behind and moves it.
+    app.get(&page).await.assert_ok();
+    assert_eq!(*calls.lock().unwrap(), ["list", "update https://app.example/api/shopkit/webhooks"]);
+
+    // Later page loads at the same URL ask Shopify nothing.
+    calls.lock().unwrap().clear();
+    *OLD_URL.lock().unwrap() = "https://app.example/api/shopkit/webhooks";
+    app.get(&page).await.assert_ok();
+    assert!(calls.lock().unwrap().is_empty(), "{:?}", calls.lock().unwrap());
+
+    // The app was registered somewhere else (the tunnel changed under it): the next page
+    // load syncs again.
+    app.scope(async || {
+        laravel::cache::put(
+            "shopkit:webhook_url:moved.myshopify.com",
+            "https://older.example/api/shopkit/webhooks",
+            std::time::Duration::from_secs(60),
+        )
+        .await
+        .unwrap()
+    })
+    .await;
+    *OLD_URL.lock().unwrap() = "https://older.example/api/shopkit/webhooks";
+    app.get(&page).await.assert_ok();
+    assert_eq!(*calls.lock().unwrap(), ["list", "update https://app.example/api/shopkit/webhooks"]);
+}
+
+#[laravel::test]
 async fn subscription_and_scope_webhooks_are_synced() {
     const SHOP: &str = "sync.myshopify.com";
     let fake = FakeShopify::start().await;

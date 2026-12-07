@@ -241,6 +241,7 @@ impl<S: Send + Sync> FromRequestParts<S> for EmbeddedPage {
         match VerifiedShop::from_token(parts, &pairs, &token).await {
             Ok(shop) => {
                 shopkit.hooks.run_login(crate::service::InstallEvent { shop: shop.shop().clone() }).await;
+                crate::install::sync_webhooks_if_moved(&shopkit, shop.shop()).await;
                 #[cfg(feature = "legacy-billing")]
                 if let Some(plan) = &shopkit.hooks.billing_on_install
                     && let Some(response) = crate::billing::routes::charge_if_unpaid(&shopkit, &shop, plan).await
