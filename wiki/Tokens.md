@@ -113,6 +113,31 @@ A custom app's token from `SHOPIFY_ACCESS_TOKEN` is pinned. ShopKit never refres
 
 Online tokens belong to one staff member and last about a day. Get one with `shop.online_token().await`; ShopKit caches it until it nears expiry.
 
+To call the Admin API as that staff member, so Shopify applies their permissions as well as the app's, use `admin_online`:
+
+```rust
+pub async fn staff_products(shop: VerifiedShop) -> laravel::Result<Json<Value>> {
+    let admin = shop.admin_online().await?;          // exchanges an online token on first use
+    let data = admin.graphql("{ products(first: 5) { nodes { title } } }").send().await?;
+    Ok(Json(data.data))
+}
+```
+
+`shop.admin()` keeps using the shop's offline token. The online client never refreshes its token; get a new client per request.
+
+## Keeping tokens in the cache (Redis)
+
+Tokens live in the database by default. To keep them in the Laravel cache instead, such as Redis:
+
+```dotenv
+SHOPKIT_TOKEN_STORE=cache
+SHOPKIT_TOKEN_CACHE_STORE=redis   # a store from your cache config; empty for the default store
+```
+
+They are encrypted with `APP_KEY`, as in the database. Saves take a cache lock on the shop, so the version check stays a compare-and-swap across servers. Use a store that keeps entries until they are deleted (Redis without an eviction policy, or the `database` store), not `memory`: an evicted offline token cannot be used from jobs until a merchant opens the app again. `app/scopes_update` updates the cached token's scopes. The receipts, shops and charges tables stay in the database.
+
+`shopkit:migrate-tokens` and `shopkit:refresh-tokens` (and `schedule_token_renewal`) still find shops through the `shopkit_offline_tokens` table, so they do not see tokens kept in the cache yet.
+
 ## Storing tokens elsewhere
 
 ShopKit's `TokenStore` trait (in `shopkit-core`) has five required methods, plus optional `backup_legacy` and `legacy_backup` for migration recovery. Implement it to keep tokens in another place, such as a secrets manager, and pass it to `TokenManager::new` when you use `shopkit-core` directly. Encrypt tokens at rest and make `save_offline` a real compare-and-swap.

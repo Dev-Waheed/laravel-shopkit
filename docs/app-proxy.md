@@ -42,4 +42,15 @@ let Some(customer) = &proxy.logged_in_customer_id else { laravel::abort!(401) };
 
 ## Responses
 
-Return HTML for pages rendered inside the store's theme (send `Content-Type: application/liquid` to have Shopify render Liquid), or JSON for storefront scripts.
+Return JSON for storefront scripts, or a page. To have Shopify render your answer as Liquid inside the store's theme, return `shopkit::liquid(body)`, which sends `Content-Type: application/liquid`:
+
+```rust
+pub async fn reviews(proxy: AppProxy) -> Response {
+    let count = 12; // your own data for proxy.shop
+    shopkit::liquid(format!("<h1>Reviews for {{{{ shop.name }}}}</h1><p>{count} reviews</p>"))
+}
+```
+
+Liquid in the body runs in the storefront, so escape anything a customer typed before you put it there.
+
+Source: https://shopify.dev/docs/apps/build/online-store/app-proxies

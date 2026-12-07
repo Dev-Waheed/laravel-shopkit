@@ -53,6 +53,9 @@ When both are set, the `SingleStore` extractor and `ShopKit::single_store_admin(
 | `SHOPKIT_FREE_FOR_DEV_STORES` | `false` | Partner development stores pass plan checks |
 | `SHOPKIT_FREE_SHOP_PLANS` | — | Store plans that pass plan checks, comma-separated, such as `Staff` |
 | `SHOPKIT_BILLING_TRIAL_ONCE` | `true` | One free trial per shop, however often it reinstalls (legacy billing) |
+| `SHOPKIT_PLAN_CACHE_TTL` | `60` | Seconds a passed plan check is remembered per shop; `0` turns it off ([Billing](billing.md)) |
+| `SHOPKIT_TOKEN_STORE` | `database` | Where tokens live: `database`, or `cache` for the Laravel cache such as Redis ([Tokens](tokens.md)) |
+| `SHOPKIT_TOKEN_CACHE_STORE` | the default store | The cache store for tokens when `SHOPKIT_TOKEN_STORE=cache` |
 
 ## Extensions and registration
 
