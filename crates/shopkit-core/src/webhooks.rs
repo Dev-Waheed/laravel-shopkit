@@ -170,20 +170,198 @@ impl ReceiptStore for MemoryReceiptStore {
 }
 
 /// The `shopify.app.toml` webhook section ShopKit expects, for a given endpoint path.
+///
+/// Same as [`toml_snippet_for`] with no handled topics.
 pub fn toml_snippet(api_version: &str, endpoint: &str) -> String {
+    toml_snippet_for(api_version, endpoint, std::iter::empty::<&str>())
+}
+
+/// The topics every app should subscribe to in `shopify.app.toml`, besides the
+/// compliance topics: Shopify sends them only to apps that ask.
+pub const APP_TOML_TOPICS: [&str; 3] =
+    [topics::APP_UNINSTALLED, topics::APP_SCOPES_UPDATE, topics::APP_SUBSCRIPTIONS_UPDATE];
+
+/// The `shopify.app.toml` webhook section for an app that handles `handled` topics.
+///
+/// One `[[webhooks.subscriptions]]` block lists [`APP_TOML_TOPICS`] plus every handled
+/// topic (sorted, without duplicates); a second lists the three compliance topics. Both
+/// point at `endpoint`, such as `/api/shopkit/webhooks` (the Shopify CLI accepts a path
+/// relative to `application_url`) or a full URL. Leave out topics you subscribe per shop.
+pub fn toml_snippet_for<'a>(api_version: &str, endpoint: &str, handled: impl IntoIterator<Item = &'a str>) -> String {
+    let mut extra: Vec<String> = handled
+        .into_iter()
+        .map(|t| t.trim().to_ascii_lowercase())
+        .filter(|t| {
+            !t.is_empty() && !topics::COMPLIANCE.contains(&t.as_str()) && !APP_TOML_TOPICS.contains(&t.as_str())
+        })
+        .collect();
+    extra.sort();
+    extra.dedup();
+    let list =
+        |topics: &mut dyn Iterator<Item = &str>| topics.map(|t| format!("\"{t}\"")).collect::<Vec<_>>().join(", ");
+    let topics = list(&mut APP_TOML_TOPICS.into_iter().chain(extra.iter().map(String::as_str)));
+    let compliance = list(&mut topics::COMPLIANCE.into_iter());
     format!(
         r#"[webhooks]
 api_version = "{api_version}"
 
 [[webhooks.subscriptions]]
-topics = ["app/uninstalled", "app/scopes_update", "app_subscriptions/update"]
+topics = [{topics}]
 uri = "{endpoint}"
 
 [[webhooks.subscriptions]]
-compliance_topics = ["customers/data_request", "customers/redact", "shop/redact"]
+compliance_topics = [{compliance}]
 uri = "{endpoint}"
 "#
     )
+}
+
+/// Whether `topic` looks like a webhook topic: lowercase words joined by one `/` (such
+/// as `orders/create`) or one `.` (such as `customer.tags_added`).
+pub fn is_valid_topic(topic: &str) -> bool {
+    let word = |w: &str| {
+        w.starts_with(|c: char| c.is_ascii_lowercase())
+            && w.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    };
+    match topic.split_once(['/', '.']) {
+        Some((resource, event)) => word(resource) && word(event),
+        None => false,
+    }
+}
+
+/// One per-shop webhook subscription: a topic and the optional settings Shopify's
+/// `webhookSubscriptionCreate` accepts.
+///
+/// ```
+/// use shopkit_core::webhooks::WebhookSubscription;
+///
+/// let sub = WebhookSubscription::new("products/update")
+///     .filter("vendor:Acme")
+///     .include_fields(["id", "title", "updated_at"])
+///     .metafield_namespaces(["custom"]);
+/// let to_pubsub = WebhookSubscription::new("orders/create").uri("pubsub://my-project:shopify-orders");
+/// # let _ = (sub, to_pubsub);
+/// ```
+///
+/// Source: <https://shopify.dev/docs/api/admin-graphql/2026-10/input-objects/WebhookSubscriptionInput>
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[non_exhaustive]
+pub struct WebhookSubscription {
+    /// The topic, such as `orders/create`.
+    pub topic: String,
+    /// Where Shopify delivers, instead of ShopKit's endpoint: a Google Pub/Sub topic
+    /// (`pubsub://<project-id>:<topic-id>`), an Amazon EventBridge event source ARN
+    /// (`arn:aws:events:<region>::event-source/aws.partner/shopify.com/<app-id>/<name>`)
+    /// or another HTTPS URL. ShopKit's handlers never see those deliveries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
+    /// Only deliver events that match this search-syntax filter, such as `vendor:Acme`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
+    /// Only send these payload fields. Empty means every field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub include_fields: Vec<String>,
+    /// Add the metafields in these namespaces to the payload.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub metafield_namespaces: Vec<String>,
+}
+
+impl WebhookSubscription {
+    /// A subscription to `topic` with no options.
+    pub fn new(topic: impl Into<String>) -> Self {
+        Self { topic: topic.into().trim().to_owned(), ..Self::default() }
+    }
+
+    /// Delivers to a Pub/Sub topic, an EventBridge ARN or another HTTPS URL instead of
+    /// ShopKit's endpoint.
+    pub fn uri(mut self, uri: impl Into<String>) -> Self {
+        self.uri = Some(uri.into());
+        self
+    }
+
+    /// Only delivers events that match a search-syntax filter.
+    pub fn filter(mut self, filter: impl Into<String>) -> Self {
+        self.filter = Some(filter.into());
+        self
+    }
+
+    /// Only sends these payload fields.
+    pub fn include_fields<I, S>(mut self, fields: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.include_fields = fields.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Adds the metafields in these namespaces to the payload.
+    pub fn metafield_namespaces<I, S>(mut self, namespaces: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.metafield_namespaces = namespaces.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Whether any option besides the topic is set.
+    pub fn has_options(&self) -> bool {
+        self.uri.is_some()
+            || self.filter.is_some()
+            || !self.include_fields.is_empty()
+            || !self.metafield_namespaces.is_empty()
+    }
+
+    /// The string form that `From<String>` reads back: the bare topic, or JSON when an
+    /// option is set.
+    pub fn to_spec(&self) -> String {
+        if self.has_options() {
+            serde_json::to_string(self).unwrap_or_else(|_| self.topic.clone())
+        } else {
+            self.topic.clone()
+        }
+    }
+
+    /// The `WebhookSubscriptionInput` for this subscription; `callback_url` is used when
+    /// no `uri` is set.
+    pub fn input(&self, callback_url: &str) -> Value {
+        let mut input = serde_json::json!({ "uri": self.uri.as_deref().unwrap_or(callback_url), "format": "JSON" });
+        if let Some(filter) = &self.filter {
+            input["filter"] = Value::from(filter.as_str());
+        }
+        if !self.include_fields.is_empty() {
+            input["includeFields"] = Value::from(self.include_fields.clone());
+        }
+        if !self.metafield_namespaces.is_empty() {
+            input["metafieldNamespaces"] = Value::from(self.metafield_namespaces.clone());
+        }
+        input
+    }
+}
+
+impl From<&str> for WebhookSubscription {
+    fn from(topic: &str) -> Self {
+        Self::from(topic.to_owned())
+    }
+}
+
+/// A topic, or the JSON written by [`WebhookSubscription::to_spec`].
+impl From<String> for WebhookSubscription {
+    fn from(spec: String) -> Self {
+        if spec.trim_start().starts_with('{')
+            && let Ok(subscription) = serde_json::from_str::<WebhookSubscription>(&spec)
+        {
+            return Self { topic: subscription.topic.trim().to_owned(), ..subscription };
+        }
+        Self::new(spec)
+    }
+}
+
+impl From<&String> for WebhookSubscription {
+    fn from(spec: &String) -> Self {
+        Self::from(spec.clone())
+    }
 }
 
 /// Turns a topic such as `orders/create` into the GraphQL enum value `ORDERS_CREATE`.
@@ -228,18 +406,23 @@ pub fn parse_triggered_at(value: &str) -> Option<i64> {
     Some(days * 86_400 + hour * 3600 + minute * 60 + second - offset)
 }
 
-/// Subscribes one shop to `topics` over GraphQL, sending deliveries to `callback_url`.
+/// Subscribes one shop to `subscriptions` over GraphQL, sending deliveries to
+/// `callback_url` unless a subscription has its own `uri`.
 ///
-/// Prefer app-wide subscriptions in `shopify.app.toml`; use this for topics only some
-/// shops need. A topic the shop is already subscribed to at this URL counts as done.
+/// Takes topics (`&["orders/create".to_owned()]`) or [`WebhookSubscription`]s with
+/// options. Prefer app-wide subscriptions in `shopify.app.toml`; use this for topics only
+/// some shops need. A topic the shop is already subscribed to at this URL counts as done.
 /// Returns the topics that failed, with Shopify's message. A topic counts as failed when
 /// Shopify returns `userErrors`, returns no subscription, or the request itself fails;
 /// the other topics are still tried.
-pub async fn register_subscriptions(
+pub async fn register_subscriptions<S>(
     admin: &crate::graphql::AdminClient,
-    topics: &[String],
+    subscriptions: &[S],
     callback_url: &str,
-) -> Result<Vec<(String, String)>, crate::graphql::GraphqlError> {
+) -> Result<Vec<(String, String)>, crate::graphql::GraphqlError>
+where
+    S: Clone + Into<WebhookSubscription>,
+{
     let mutation = r#"mutation ShopKitSubscribe($topic: WebhookSubscriptionTopic!, $sub: WebhookSubscriptionInput!) {
   webhookSubscriptionCreate(topic: $topic, webhookSubscription: $sub) {
     webhookSubscription { id }
@@ -249,12 +432,14 @@ pub async fn register_subscriptions(
     let mut failed = Vec::new();
     let mut request_failures = 0;
     let mut last_error = None;
-    for topic in topics {
+    for subscription in subscriptions {
+        let subscription: WebhookSubscription = subscription.clone().into();
+        let topic = &subscription.topic;
         let response = match admin
             .graphql(mutation)
             .variables(serde_json::json!({
                 "topic": topic_enum(topic),
-                "sub": { "callbackUrl": callback_url, "format": "JSON" },
+                "sub": subscription.input(callback_url),
             }))
             .send()
             .await
@@ -281,7 +466,7 @@ pub async fn register_subscriptions(
     }
     // Every request failed (Shopify unreachable, token revoked): report that instead.
     match last_error {
-        Some(error) if request_failures == topics.len() => Err(error),
+        Some(error) if request_failures == subscriptions.len() => Err(error),
         _ => Ok(failed),
     }
 }
@@ -327,6 +512,77 @@ mod topic_tests {
     fn topic_enums() {
         assert_eq!(super::topic_enum("orders/create"), "ORDERS_CREATE");
         assert_eq!(super::topic_enum("app_subscriptions/update"), "APP_SUBSCRIPTIONS_UPDATE");
+    }
+
+    #[test]
+    fn toml_snippet_lists_app_handled_and_compliance_topics() {
+        let toml = super::toml_snippet_for(
+            "2026-10",
+            "/api/shopkit/webhooks",
+            ["products/update", "orders/create", "customers/redact", "app/uninstalled", "Orders/Create", " "],
+        );
+        assert!(
+            toml.contains(
+                r#"topics = ["app/uninstalled", "app/scopes_update", "app_subscriptions/update", "orders/create", "products/update"]"#
+            ),
+            "{toml}"
+        );
+        assert!(
+            toml.contains(r#"compliance_topics = ["customers/data_request", "customers/redact", "shop/redact"]"#),
+            "{toml}"
+        );
+        assert_eq!(toml.matches(r#"uri = "/api/shopkit/webhooks""#).count(), 2, "{toml}");
+        assert!(toml.contains(r#"api_version = "2026-10""#));
+        // Without handled topics it is the base block.
+        assert!(
+            super::toml_snippet("2026-10", "/x")
+                .contains(r#"topics = ["app/uninstalled", "app/scopes_update", "app_subscriptions/update"]"#)
+        );
+    }
+
+    #[test]
+    fn topics_are_validated() {
+        for good in ["orders/create", "app_subscriptions/update", "customer.tags_added", "bulk_operations/finish"] {
+            assert!(super::is_valid_topic(good), "{good}");
+        }
+        for bad in
+            ["", "orders", "ORDERS_CREATE", "orders/create/x", "orders/", "/create", "orders create", "1orders/create"]
+        {
+            assert!(!super::is_valid_topic(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn subscriptions_carry_options_into_the_input() {
+        use super::WebhookSubscription;
+        let plain = WebhookSubscription::from("orders/create");
+        assert!(!plain.has_options());
+        assert_eq!(plain.to_spec(), "orders/create");
+        assert_eq!(
+            plain.input("https://app.example/api/shopkit/webhooks"),
+            serde_json::json!({ "uri": "https://app.example/api/shopkit/webhooks", "format": "JSON" })
+        );
+
+        let sub = WebhookSubscription::new("products/update")
+            .filter("vendor:Acme")
+            .include_fields(["id", "title"])
+            .metafield_namespaces(["custom"])
+            .uri("pubsub://my-project:shopify");
+        assert_eq!(
+            sub.input("https://ignored"),
+            serde_json::json!({
+                "uri": "pubsub://my-project:shopify",
+                "format": "JSON",
+                "filter": "vendor:Acme",
+                "includeFields": ["id", "title"],
+                "metafieldNamespaces": ["custom"],
+            })
+        );
+        // The string form round-trips.
+        assert_eq!(WebhookSubscription::from(sub.to_spec()), sub);
+        let arn = "arn:aws:events:us-east-1::event-source/aws.partner/shopify.com/1/orders";
+        let to_aws = WebhookSubscription::new("orders/create").uri(arn);
+        assert_eq!(WebhookSubscription::from(to_aws.to_spec()).input("https://x")["uri"], arn);
     }
 }
 

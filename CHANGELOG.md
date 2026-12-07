@@ -23,6 +23,12 @@ All notable changes to this project are documented here. The format follows [Kee
 - Bulk operations (`shopkit_core::bulk`): `start_bulk_mutation` (staged JSONL upload, then `bulkOperationRunMutation`), `bulk_operation` (status, error code, counts, `url` and `partialDataUrl`), `wait_for_bulk_operation`, `cancel_bulk_operation`, and `bulk_results`, which streams the JSONL result one line at a time. `start_bulk_query` and `bulk_result_url` moved to the same module (same API).
 - Transport retries: a GraphQL query, or a REST `GET`, that could not reach Shopify (connection error) is retried twice after a short pause. Mutations and REST writes are not; opt a mutation in with `.retry_transport_errors(true)`.
 - `X-Shopify-API-Deprecated-Reason` on GraphQL and REST responses is logged as a `tracing` warning once per API version and reason.
+- Webhooks: `shopkit:doctor` prints the full `[webhooks]` section for `shopify.app.toml`: `app/uninstalled`, `app/scopes_update`, `app_subscriptions/update`, every topic with an `on_webhook` handler that is not registered per shop, and the `compliance_topics` block, with `uri = "/api/<prefix>/webhooks"`. New `webhooks::toml_snippet_for`, `APP_TOML_TOPICS` and `is_valid_topic`.
+- Webhooks: `shopkit:doctor` reads `shopify.app.toml` and `shopify.app.*.toml` (`--dir`, default the working directory) and warns when `app/uninstalled` or a compliance topic is not subscribed, a handled topic has no subscription, or there is no file. Before, a missing `app/uninstalled` meant uninstalls never reached the app.
+- Webhooks: `customers/data_request` and `customers/redact` deliveries with no `on_webhook` handler still get `200` but log a warning, and `shopkit:doctor` warns about the missing handlers.
+- Webhooks: `register_webhooks` accepts `WebhookSubscription`s with `filter`, `include_fields`, `metafield_namespaces` and a non-HTTP `uri` (Google Pub/Sub `pubsub://`, Amazon EventBridge `arn:aws:events:`); `register_webhooks(["topic"])` still works. `register_subscriptions` takes topics or subscriptions and sends `uri` instead of the deprecated `callbackUrl`.
+- Webhooks: `shopkit:make-webhook <topic>` prints an `on_webhook` stub and the `shopify.app.toml` lines for a topic.
+- Testing: `shopkit_testing::install_shop` gives a shop tokens through the fake; the new `laravel` feature adds `shopkit_testing::laravel` (`acting_as_shop`, `authorization`, `session_token`, `webhook`, `webhook_at`, `send_webhook`) for Laravel app tests.
 
 ### Second parity pass (September to December 2026) and Shopify platform changes
 

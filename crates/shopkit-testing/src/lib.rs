@@ -6,6 +6,10 @@
 //! - [`mint_session_token`], [`signed_webhook`], [`signed_proxy_query`] and
 //!   [`signed_oauth_query`]: build signed inputs for your own tests.
 //!
+//! - [`install_shop`]: give a shop an offline token, as if it had just installed the app.
+//! - With the `laravel` feature, [`laravel`]: act as an installed shop and send signed
+//!   webhooks from Laravel Rust app tests.
+//!
 //! Nothing here talks to the real Shopify.
 
 #![allow(clippy::unwrap_used)]
@@ -26,6 +30,9 @@ use shopkit_core::secret::Secret;
 use shopkit_core::session_token::sign_hs256;
 use shopkit_core::signatures::{sign_app_proxy, sign_oauth_query, sign_webhook};
 use url::Url;
+
+#[cfg(feature = "laravel")]
+pub mod laravel;
 
 /// The client ID every helper uses unless told otherwise.
 pub const CLIENT_ID: &str = "test-client-id";
@@ -107,6 +114,27 @@ pub fn mint_session_token_with(
         }),
         secret,
     )
+}
+
+/// Installs `shop` through `manager`: mints a session token, runs the token exchange
+/// against the fake Shopify that `manager` points at, and stores the expiring offline
+/// token. Afterwards `AdminClient::for_established_shop` and ShopKit's
+/// `admin_for_installed` work for the shop. Uses [`CLIENT_ID`] and [`CLIENT_SECRET`].
+///
+/// Only the tokens are created; install hooks do not run. In a Laravel app test, call it
+/// inside `app.scope(..)` with `ShopKit::tokens()`.
+///
+/// # Panics
+///
+/// When the session token is refused or the exchange fails.
+pub async fn install_shop(
+    manager: &shopkit_core::TokenManager,
+    shop: &shopkit_core::ShopDomain,
+) -> shopkit_core::OfflineToken {
+    let now = manager.now();
+    let token = mint_session_token(shop.as_str(), "1", now, 60);
+    let claims = manager.config().session_token_verifier().verify(&token, now).unwrap();
+    manager.ensure_installed(&claims, &token).await.unwrap().token
 }
 
 /// The headers and body of a signed webhook delivery.

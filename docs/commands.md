@@ -10,7 +10,42 @@ Checks your settings and prints what Shopify needs to know.
 cargo run -- shopkit:doctor
 ```
 
-It prints the app URL, API version, webhook URL, bounce page, OAuth callback URL and, for custom apps, the configured store. Then it prints the `[webhooks]` section for `shopify.app.toml`. It exits with status `1` and lists every problem when something is wrong: missing credentials, a non-https app URL, an invalid API version, a missing app handle, a half-configured custom app, or the test-only base override.
+It prints the app URL, API version, webhook URL, bounce page, OAuth callback URL and, for custom apps, the configured store. Then it prints the `[webhooks]` section for `shopify.app.toml`: `app/uninstalled`, `app/scopes_update`, `app_subscriptions/update` and every topic with an `on_webhook` handler that is not registered per shop, plus the `compliance_topics` block, all with `uri = "/api/<prefix>/webhooks"`. It exits with status `1` and lists every problem when something is wrong: missing credentials, a non-https app URL, an invalid API version, a missing app handle, a half-configured custom app, or the test-only base override.
+
+It also warns, without failing, when:
+
+- `customers/data_request` or `customers/redact` has no `on_webhook` handler;
+- there is no `shopify.app.toml` in the working directory;
+- a `shopify.app.toml` or `shopify.app.*.toml` file does not subscribe to `app/uninstalled`, misses a compliance topic, or has no subscription for a topic you handle.
+
+| Option | Meaning |
+| --- | --- |
+| `--dir <path>` | Folder with the `shopify.app*.toml` files (default: the working directory) |
+
+## `shopkit:make-webhook`
+
+Prints an `on_webhook` handler and the `shopify.app.toml` lines for one topic. It writes no files.
+
+```shell
+cargo run -- shopkit:make-webhook orders/paid
+```
+
+```text
+// src/app.rs, on ShopKitServiceProvider::new():
+.on_webhook("orders/paid", async |event| {
+    // Runs in a queued job. `event.shop` is verified; `event.payload` is the JSON body.
+    // Call the Admin API with `event.admin().await?`.
+    tracing::info!(shop = %event.shop, webhook_id = %event.webhook_id, "orders/paid");
+    Ok(())
+})
+
+# shopify.app.toml, then run `shopify app deploy`:
+[[webhooks.subscriptions]]
+topics = ["orders/paid"]
+uri = "/api/shopkit/webhooks"
+```
+
+The topic must be lowercase words joined by `/` or `.` (`orders/paid`, `customer.tags_added`); anything else exits with `1`. Compliance topics get a `compliance_topics` line.
 
 ## `shopkit:migrate-tokens`
 

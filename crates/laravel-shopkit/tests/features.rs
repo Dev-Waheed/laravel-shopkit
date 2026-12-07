@@ -189,7 +189,7 @@ async fn new_installs_are_subscribed_to_registered_topics() {
     app.get(format!("/?embedded=1&shop={SHOP}&id_token={token}")).await.assert_ok();
     let variables = fake.last_variables().unwrap();
     assert_eq!(variables["topic"], "ORDERS_CREATE");
-    assert_eq!(variables["sub"]["callbackUrl"], "https://app.example/api/shopkit/webhooks");
+    assert_eq!(variables["sub"]["uri"], "https://app.example/api/shopkit/webhooks");
 }
 
 #[laravel::test]

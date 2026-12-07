@@ -15,7 +15,7 @@
 //! - [`AppProxy`] for signed storefront requests, [`SingleStore`] for custom apps.
 //! - Hooks for install, uninstall, login, plan changes and any webhook topic.
 //! - [`welcome`]: a starter home page that shows ShopKit is installed and working.
-//! - `shopkit:doctor`, `shopkit:migrate-tokens`, `shopkit:recover-token` and `shopkit:refresh-tokens` commands.
+//! - `shopkit:doctor`, `shopkit:make-webhook`, `shopkit:migrate-tokens`, `shopkit:recover-token` and `shopkit:refresh-tokens` commands.
 //!
 //! Guides: <https://github.com/Dev-Waheed/laravel-shopkit/tree/main/docs>
 //!
@@ -73,6 +73,7 @@ pub use service::{InstallEvent, PlanEvent, ShopKit, WebhookEvent};
 pub use shopkit_core as core;
 #[cfg(feature = "legacy-billing")]
 pub use shopkit_core::billing::legacy::Discount;
+pub use shopkit_core::webhooks::WebhookSubscription;
 pub use shopkit_core::{AdminClient, GraphqlError, GraphqlResponse, Rest, RestError, RestResponse, ShopDomain};
 pub use welcome::{welcome, welcome_page};
 
@@ -113,12 +114,20 @@ impl ShopKitServiceProvider {
     /// Subscribes each newly installed shop to these topics over GraphQL, pointing at
     /// ShopKit's webhook endpoint. Prefer `shopify.app.toml` for topics every shop
     /// needs; use this for per-shop or optional topics.
+    ///
+    /// Pass topics, or [`WebhookSubscription`]s for a filter, a field list, metafield
+    /// namespaces or a Pub/Sub or EventBridge destination:
+    ///
+    /// ```ignore
+    /// .register_webhooks(["orders/create"])
+    /// .register_webhooks([WebhookSubscription::new("products/update").filter("vendor:Acme").include_fields(["id", "title"])])
+    /// ```
     pub fn register_webhooks<I, T>(mut self, topics: I) -> Self
     where
         I: IntoIterator<Item = T>,
-        T: Into<String>,
+        T: Into<WebhookSubscription>,
     {
-        self.hooks.register_topics.extend(topics.into_iter().map(Into::into));
+        self.hooks.register_topics.extend(topics.into_iter().map(|t| t.into().to_spec()));
         self
     }
 

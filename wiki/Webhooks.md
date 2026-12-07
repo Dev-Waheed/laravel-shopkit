@@ -36,9 +36,16 @@ Subscribe to the topic too, in `shopify.app.toml`:
 
 ```toml
 [[webhooks.subscriptions]]
-topics = ["orders/create", "products/update"]
-uri = "https://your-app.example/api/shopkit/webhooks"
+topics = ["app/uninstalled", "app/scopes_update", "app_subscriptions/update", "orders/create", "products/update"]
+uri = "/api/shopkit/webhooks"
 ```
+
+`uri` may be a path relative to `application_url` or a full URL. Shopify only sends `app/uninstalled` to apps that subscribe to it, so keep it in the list: without it ShopKit never learns about uninstalls and keeps the shop's tokens.
+
+You do not have to write this by hand:
+
+- `cargo run -- shopkit:doctor` prints the whole `[webhooks]` section: the three app topics, every topic with an `on_webhook` handler (except topics you register per shop), and the compliance topics. It also reads `shopify.app.toml` and `shopify.app.*.toml` and warns when `app/uninstalled` or a compliance topic is missing, or a handled topic has no subscription. See [Commands](Commands#shopkitdoctor).
+- `cargo run -- shopkit:make-webhook orders/paid` prints an `on_webhook` stub and the `shopify.app.toml` lines for one topic.
 
 ## Built-in topics
 
@@ -56,7 +63,7 @@ Every public app must handle three mandatory topics, subscribed with `compliance
 ```toml
 [[webhooks.subscriptions]]
 compliance_topics = ["customers/data_request", "customers/redact", "shop/redact"]
-uri = "https://your-app.example/api/shopkit/webhooks"
+uri = "/api/shopkit/webhooks"
 ```
 
 `on_shop_redact(handler)` is shorthand for `on_webhook("shop/redact", handler)`.
@@ -76,6 +83,8 @@ uri = "https://your-app.example/api/shopkit/webhooks"
 })
 ```
 
+ShopKit handles `shop/redact` itself (it deletes the tokens), but it keeps no customer data, so `customers/data_request` and `customers/redact` need your handlers. Without one, the delivery still gets `200` (Shopify would otherwise retry and then remove the subscription), ShopKit logs a warning (`no on_webhook handler for a mandatory privacy topic`) with the topic and shop, and `shopkit:doctor` warns too.
+
 Shopify sends `shop/redact` 48 hours after an uninstall, and `customers/redact` 5 days after the merchant's erasure request (since November 2026; it was 10). You have 30 days to act on each.
 
 ## Registering topics per shop
@@ -86,7 +95,27 @@ App-wide subscriptions in `shopify.app.toml` are the recommended way. For topics
 ShopKitServiceProvider::new().register_webhooks(["orders/create", "inventory_levels/update"])
 ```
 
-You can also list them in `SHOPKIT_WEBHOOKS=orders/create,inventory_levels/update`. Each new shop is subscribed to these topics at your webhook URL right after its first token is stored. "Already subscribed" counts as success. A topic counts as failed when Shopify returns `userErrors`, returns no subscription without saying why, or the request fails; the other topics are still tried, and each failure is logged with Shopify's message (`could not subscribe to a webhook topic`). Calling `shopkit::core::webhooks::register_subscriptions` yourself returns the failed topics.
+You can also list them in `SHOPKIT_WEBHOOKS=orders/create,inventory_levels/update`.
+
+Pass a `WebhookSubscription` instead of a topic to set the options `webhookSubscriptionCreate` takes:
+
+```rust
+use shopkit::WebhookSubscription;
+
+ShopKitServiceProvider::new().register_webhooks([
+    // Only products from one vendor, with three fields and the `custom` metafields.
+    WebhookSubscription::new("products/update")
+        .filter("vendor:Acme")
+        .include_fields(["id", "title", "updated_at"])
+        .metafield_namespaces(["custom"]),
+    // Deliver to Google Pub/Sub or Amazon EventBridge instead of ShopKit's endpoint.
+    WebhookSubscription::new("orders/create").uri("pubsub://my-project:shopify-orders"),
+    WebhookSubscription::new("orders/paid")
+        .uri("arn:aws:events:us-east-1::event-source/aws.partner/shopify.com/1234/orders"),
+])
+```
+
+A subscription with its own `uri` goes straight to Pub/Sub or EventBridge, so your `on_webhook` handlers never see it. Topics registered per shop are left out of the `shopify.app.toml` section that `shopkit:doctor` prints. Each new shop is subscribed to these topics at your webhook URL right after its first token is stored. "Already subscribed" counts as success. A topic counts as failed when Shopify returns `userErrors`, returns no subscription without saying why, or the request fails; the other topics are still tried, and each failure is logged with Shopify's message (`could not subscribe to a webhook topic`). Calling `shopkit::core::webhooks::register_subscriptions` yourself returns the failed topics.
 
 ## Deduplication and event IDs
 
@@ -99,12 +128,15 @@ Each delivery leaves a row in `shopkit_webhook_receipts` with status `received`,
 
 ## Testing webhooks
 
+With the `laravel` feature of `shopkit-testing`:
+
 ```rust
-let (headers, body) = shopkit_testing::signed_webhook("orders/create", "a.myshopify.com", "wh-1", &json!({ "id": 1 }));
-let mut request = app.post("/api/shopkit/webhooks").body(body);
-for (name, value) in headers { request = request.header(&name, value); }
-request.await.assert_ok();
+use shopkit_testing::laravel::send_webhook;
+
+send_webhook(&app, "orders/create", "a.myshopify.com", "wh-1", &json!({ "id": 1 })).await.assert_ok();
 ```
+
+See [Testing](Testing#laravel-helpers).
 
 From the command line, `shopify app webhook trigger --topic orders/create` sends a real test delivery.
 

@@ -20,6 +20,15 @@ p256.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 url.workspace = true
+laravel = { workspace = true, optional = true }
+
+[features]
+default = []
+# Helpers for Laravel Rust app tests (`shopkit_testing::laravel`).
+laravel = ["dep:laravel"]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [lints]
 workspace = true

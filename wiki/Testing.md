@@ -76,6 +76,46 @@ The fake checks client credentials and access tokens like Shopify does, accepts 
 
 `SECOND_CLIENT_ID` and `SECOND_CLIENT_SECRET` are a second app the fake also accepts, for testing `SHOPKIT_SHOP_APPS`.
 
+## Laravel helpers
+
+Turn on the `laravel` feature for helpers that act as an installed shop:
+
+```toml
+[dev-dependencies]
+shopkit-testing = { version = "0.1", features = ["laravel"] }
+```
+
+```rust
+use shopkit_testing::laravel::{ShopKitRequest, send_webhook};
+
+// Call an API route as the shop's staff. The first request installs the shop.
+app.get("/api/products").acting_as_shop("cool.myshopify.com").await.assert_ok();
+
+// Deliver a signed webhook to ShopKit's endpoint.
+send_webhook(&app, "orders/create", "cool.myshopify.com", "wh-1", &json!({ "id": 7 })).await.assert_ok();
+
+// Or sign any request, for a custom route prefix or a late delivery.
+app.post("/api/hooks/webhooks").webhook_at("app/uninstalled", "cool.myshopify.com", "wh-2", &json!({}), triggered_at).await;
+```
+
+| Helper | Does |
+| --- | --- |
+| `request.acting_as_shop(shop)` | Adds `Authorization: Bearer <session token>` for `shop` |
+| `authorization(shop)` / `session_token(shop)` | The header pair, or the bare token |
+| `request.webhook(topic, shop, id, &body)` / `webhook_at(.., triggered_at)` | Makes the request a signed delivery |
+| `send_webhook(&app, topic, shop, id, &body)` | A signed `POST /api/shopkit/webhooks` |
+
+To give a shop tokens without a request, for a job or command test, call `install_shop` (no feature needed). It runs the token exchange against the fake and stores the token, but runs no install hooks:
+
+```rust
+app.scope(async || {
+    let shopkit = laravel::resolve::<shopkit::ShopKit>().await.unwrap();
+    shopkit_testing::install_shop(shopkit.tokens(), &shop).await;
+}).await;
+```
+
+These helpers mint session tokens with the system clock. After `app.travel(..)`, mint them yourself with `mint_session_token` and `laravel::now()`.
+
 ## Time
 
 Laravel's test clock drives token expiry, so `app.travel(..)` moves ShopKit's clock too. Read the current time with `laravel::now()` inside `app.scope(..)`.
