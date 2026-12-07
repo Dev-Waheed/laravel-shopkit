@@ -32,6 +32,20 @@ cargo run -- shopkit:recover-token my-store.myshopify.com
 
 Only for a shop whose token is broken. Exits with `1` when there is no copy from the last seven days.
 
+## `shopkit:app-key`
+
+Creates the key pair for [application-only tokens](Tokens#application-only-tokens-recommended): writes the private key to a file and prints the public key to add in the Dev Dashboard, plus the two `.env` lines.
+
+| Option | Meaning |
+| --- | --- |
+| `--kid <id>` | Key ID (default `shopkit-1`) |
+| `--path <file>` | Where to write the private key (default `storage/shopkit-app-key.pem`) |
+| `--force` | Replace an existing file |
+
+## `shopkit:remove-script-tags`
+
+Deletes the app's storefront script tags from every installed shop, or one with `--shop <domain>`. Shopify stopped accepting new script tags on October 1, 2026 and stops running them on March 1, 2027. See [Extensions](Extensions#script-tags-removed).
+
 ## `shopkit:refresh-tokens`
 
 Renews refresh tokens that expire soon, so shops that have not opened the app keep working.

@@ -286,31 +286,39 @@ pub async fn register_subscriptions(
     }
 }
 
-/// Adds storefront script tags over GraphQL (`scriptTagCreate`). Script tags are legacy:
-/// they only run on vintage themes; use theme app extensions for Online Store 2.0.
-/// Returns the sources that failed, with Shopify's message.
-pub async fn register_script_tags(
-    admin: &crate::graphql::AdminClient,
-    sources: &[String],
-) -> Result<Vec<(String, String)>, crate::graphql::GraphqlError> {
-    let mutation = r#"mutation ShopKitScriptTag($input: ScriptTagInput!) {
-  scriptTagCreate(input: $input) {
-    scriptTag { id }
-    userErrors { field message }
-  }
+/// Deletes the app's storefront script tags from one shop and returns how many it
+/// removed. Shopify stopped accepting new script tags on October 1, 2026 and stops
+/// running the old ones on March 1, 2027; stores still carrying an app's script tags
+/// show merchants a warning when they install it. Move the script to a theme app
+/// extension (app embed) or a web pixel, then run this for every shop.
+pub async fn remove_script_tags(admin: &crate::graphql::AdminClient) -> Result<usize, crate::graphql::GraphqlError> {
+    let list = r#"query ShopKitScriptTags($after: String) {
+  scriptTags(first: 100, after: $after) { nodes { id } pageInfo { hasNextPage endCursor } }
 }"#;
-    let mut failed = Vec::new();
-    for src in sources {
-        let response = admin
-            .graphql(mutation)
-            .variables(serde_json::json!({ "input": { "src": src, "displayScope": "ONLINE_STORE", "cache": true } }))
-            .send()
-            .await?;
-        for error in response.user_errors("scriptTagCreate") {
-            failed.push((src.clone(), error["message"].as_str().unwrap_or("unknown error").to_owned()));
+    let delete = r#"mutation ShopKitScriptTagDelete($id: ID!) {
+  scriptTagDelete(id: $id) { deletedScriptTagId userErrors { field message } }
+}"#;
+    let mut ids = Vec::new();
+    let mut after = serde_json::Value::Null;
+    loop {
+        let response = admin.graphql(list).variables(serde_json::json!({ "after": after })).send().await?;
+        let page = &response.data["scriptTags"];
+        ids.extend(page["nodes"].as_array().into_iter().flatten().filter_map(|n| n["id"].as_str().map(str::to_owned)));
+        if page["pageInfo"]["hasNextPage"].as_bool() != Some(true) {
+            break;
+        }
+        after = page["pageInfo"]["endCursor"].clone();
+    }
+    let mut removed = 0;
+    for id in ids {
+        let response = admin.graphql(delete).variables(serde_json::json!({ "id": id })).send().await?;
+        if response.data["scriptTagDelete"]["deletedScriptTagId"].is_string() {
+            removed += 1;
+        } else {
+            tracing::warn!(%id, errors = %serde_json::Value::Array(response.user_errors("scriptTagDelete")), "could not delete a script tag");
         }
     }
-    Ok(failed)
+    Ok(removed)
 }
 
 #[cfg(test)]

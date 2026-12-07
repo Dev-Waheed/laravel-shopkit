@@ -49,12 +49,11 @@ ShopKitServiceProvider::new()
 
 ## Installing things for each shop
 
-Two options run right after `on_install`:
+These run right after `on_install`:
 
 ```rust
 ShopKitServiceProvider::new()
     .register_webhooks(["orders/create"])                    // GraphQL webhook subscriptions
-    .register_script_tags(["https://cdn.example/widget.js"]) // legacy storefront scripts
     .register_web_pixel(json!({ "accountID": "123" }))       // web pixel settings
 ```
 

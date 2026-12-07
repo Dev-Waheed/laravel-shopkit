@@ -116,8 +116,7 @@ pub async fn app_home(page: EmbeddedPage) -> Html<String> {
 }
 
 pub async fn products(shop: VerifiedShop) -> laravel::Result<Json<serde_json::Value>> {
-    let response = shop.admin().graphql("{ products(first: 10) { nodes { title } } }").send().await
-        .map_err(|e| laravel::abort_with(502, e.to_string()))?;
+    let response = shop.admin().graphql("{ products(first: 10) { nodes { title } } }").send().await?;
     Ok(Json(response.data))
 }
 ```

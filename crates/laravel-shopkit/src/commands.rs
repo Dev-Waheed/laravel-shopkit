@@ -35,10 +35,23 @@ pub async fn doctor(console: &mut Console, shopkit: Inject<ShopKit>) -> laravel:
     } else if !shopkit.settings().shop_domain.is_empty() {
         problems.push("SHOPIFY_SHOP_DOMAIN is set but invalid, or SHOPIFY_ACCESS_TOKEN is missing".to_owned());
     }
+    match shopkit.settings().app_key() {
+        Ok(Some(key)) => console.line(format!("App-only tokens: on (key {})", key.kid())),
+        Ok(None) => console.line("App-only tokens: off (run `shopkit:app-key` so shops survive a lost refresh token)"),
+        Err(error) => problems.push(format!("SHOPIFY_APP_PRIVATE_KEY: {error}")),
+    }
     console.line("");
     console.line("Add this to shopify.app.toml:");
     console.line(toml_snippet(&config.api_version, &shopkit.webhook_url()));
+    let host = config.app_url.host_str().unwrap_or("app.example.com");
+    console.line(format!(
+        "# Required by January 1, 2027 if the app runs code on the online store (theme app\n\
+         # extension, app proxy pages). List what that code loads or calls; [] if nothing.\n\
+         [network_access]\nallowed_sources = [\"https://{host}\"]\nallowed_navigation_hosts = [\"{host}\"]\n"
+    ));
     console.line("Then run `shopify app deploy` and `shopify app security check`.");
+    console.line("In the Dev Dashboard: set an IP allowlist for your servers, and declare that the app");
+    console.line("uses only expiring Admin API tokens once `shopkit:migrate-tokens --dry-run` lists no shops.");
 
     if problems.is_empty() {
         console.info("ShopKit looks good.");
@@ -127,6 +140,78 @@ pub async fn recover_token(
             Ok(1)
         }
     }
+}
+
+/// Delete the app's storefront script tags from installed shops. Shopify refuses new
+/// script tags since October 1, 2026 and stops running old ones on March 1, 2027, and
+/// stores that still carry them warn merchants when they install the app. Move the
+/// script to a theme app extension or web pixel first.
+#[command("shopkit:remove-script-tags")]
+pub async fn remove_script_tags(
+    /// Only this shop.
+    #[arg(long)]
+    shop: Option<String>,
+    console: &mut Console,
+    shopkit: Inject<ShopKit>,
+) -> laravel::Result<u8> {
+    let shops = match &shop {
+        Some(shop) => vec![ShopDomain::parse(shop).map_err(|e| laravel::abort_with(422, e.to_string()))?],
+        None => crate::shops::installed().await?,
+    };
+    let mut failures = 0;
+    for shop in shops {
+        match shopkit_core::webhooks::remove_script_tags(&shopkit.admin_for_installed(&shop)).await {
+            Ok(0) => console.line(format!("{shop}: none")),
+            Ok(n) => console.line(format!("{shop}: removed {n}")),
+            Err(error) => {
+                failures += 1;
+                console.error(format!("{shop}: {error}"));
+            }
+        }
+    }
+    Ok(u8::from(failures > 0))
+}
+
+/// Create the key pair for application-only access tokens. Writes the private key to a
+/// file and prints the public key (JWK) to add in the Dev Dashboard under Settings →
+/// Credentials → Public keys, plus the settings for your `.env`.
+#[command("shopkit:app-key")]
+pub async fn app_key(
+    /// Key ID to register the public key under.
+    #[arg(long, default_value = "shopkit-1")]
+    kid: String,
+    /// Where to write the private key.
+    #[arg(long, default_value = "storage/shopkit-app-key.pem")]
+    path: String,
+    /// Replace an existing file.
+    #[arg(long)]
+    force: bool,
+    console: &mut Console,
+) -> laravel::Result<u8> {
+    let target = std::path::Path::new(&path);
+    if target.exists() && !force {
+        console.error(format!("{path} already exists; pass --force to replace it"));
+        return Ok(1);
+    }
+    let key = shopkit_core::app_only::AppKey::generate(&kid).map_err(|e| laravel::abort_with(500, e.to_string()))?;
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| laravel::abort_with(500, e.to_string()))?;
+    }
+    std::fs::write(target, key.to_pem()).map_err(|e| laravel::abort_with(500, e.to_string()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(target, std::fs::Permissions::from_mode(0o600));
+    }
+    console.info(format!("Private key written to {path}. Keep it out of git."));
+    console.line("");
+    console.line("1. Dev Dashboard → your app → Settings → Credentials → Public keys → add this JWK:");
+    console.line(serde_json::to_string_pretty(&key.public_jwk()).unwrap_or_default());
+    console.line("");
+    console.line("2. Add to .env:");
+    console.line(format!("SHOPIFY_APP_KEY_ID={kid}"));
+    console.line(format!("SHOPIFY_APP_PRIVATE_KEY_PATH={path}"));
+    Ok(0)
 }
 
 /// Renew expiring tokens whose refresh token runs out soon, so shops that have not

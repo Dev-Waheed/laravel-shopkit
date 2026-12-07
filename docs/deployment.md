@@ -20,7 +20,13 @@
 
 **Network**
 - [ ] Your load balancer is trusted (`trust_proxies`), so URLs and IPs are correct.
-- [ ] If your app uses Shopify's IP allowlist, your server's egress IPs are on it.
+- [ ] An IP allowlist with your servers' egress IPs (or ASNs for serverless hosting) is set in the Dev Dashboard. Shopify requires one for public apps since November 20, 2026.
+
+**Shopify security requirements (2026–2027)**
+- [ ] Every shop has an expiring offline token before January 1, 2027: `shopkit:migrate-tokens --dry-run` lists none. Then declare in the Dev Dashboard that the app uses only expiring Admin API tokens.
+- [ ] If the app runs code on the online store (theme app extension, app proxy pages), `shopify.app.toml` has a `[network_access]` section. `shopkit:doctor` prints a starting point.
+- [ ] No script tags left: `shopkit:remove-script-tags`.
+- [ ] Application-only tokens are on (`shopkit:app-key`), so a shop that loses its refresh token keeps working.
 
 ## Several servers
 

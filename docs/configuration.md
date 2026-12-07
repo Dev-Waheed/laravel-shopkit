@@ -9,6 +9,9 @@ ShopKit reads its settings from the environment when the application starts. In 
 | `SHOPIFY_API_KEY` | yes | — | The app's client ID |
 | `SHOPIFY_API_SECRET` | yes | — | The app's client secret |
 | `SHOPIFY_API_SECRET_PREVIOUS` | no | — | The old secret, accepted during a secret rotation |
+| `SHOPIFY_APP_KEY_ID` | no | — | Key ID of the app's public key, for [application-only tokens](tokens.md#application-only-tokens-recommended) |
+| `SHOPIFY_APP_PRIVATE_KEY_PATH` | no | — | File with the app's private key (PEM); `shopkit:app-key` creates it |
+| `SHOPIFY_APP_PRIVATE_KEY` | no | — | The private key itself, instead of a file (`\n` for line breaks) |
 | `SHOPIFY_APP_URL` | yes | `APP_URL` | The public URL of the app (https) |
 | `SHOPIFY_APP_HANDLE` | for billing | — | The app's handle, used for the plan page URL |
 | `SHOPIFY_API_VERSION` | no | `2026-10` | Admin API version, such as `2026-10` or `unstable` |
@@ -49,6 +52,7 @@ When both are set, the `SingleStore` extractor and `ShopKit::single_store_admin(
 | `SHOPKIT_BILLING_DECLINED_URL` | the app in the admin | Where merchants go after declining a legacy charge |
 | `SHOPKIT_FREE_FOR_DEV_STORES` | `false` | Partner development stores pass plan checks |
 | `SHOPKIT_FREE_SHOP_PLANS` | — | Store plans that pass plan checks, comma-separated, such as `Staff` |
+| `SHOPKIT_BILLING_TRIAL_ONCE` | `true` | One free trial per shop, however often it reinstalls (legacy billing) |
 
 ## Extensions and registration
 
@@ -57,7 +61,6 @@ When both are set, the `SingleStore` extractor and `ShopKit::single_store_admin(
 | `SHOPKIT_EXTENSION_CORS` | `true` | Answer CORS for UI extensions calling `/api/*` |
 | `SHOPKIT_CORS_ORIGINS` | `https://extensions.shopifycdn.com` | Allowed extension origins, comma-separated |
 | `SHOPKIT_WEBHOOKS` | — | Topics to subscribe each new install to, comma-separated |
-| `SHOPKIT_SCRIPT_TAGS` | — | Script URLs to add to each new install, comma-separated (legacy) |
 | `SHOPKIT_DISABLED_ROUTES` | — | Built-in routes to leave out: `webhooks`, `bounce`, `auth`, `billing` |
 
 ## Several custom apps on one codebase
@@ -96,7 +99,6 @@ ShopKitServiceProvider::new()
     .on_plan_change(handler)        // billing return or app_subscriptions/update
     .on_webhook("topic", handler)   // any webhook topic, queued
     .register_webhooks(["orders/create"])          // per-shop subscriptions on install
-    .register_script_tags(["https://cdn.example/widget.js"]) // legacy storefront scripts
     .on_shop_redact(handler)        // after shop/redact
     .register_web_pixel(json!({ "accountID": "123" }))       // web pixel on install
     .login_page(|action| html)      // your own install page

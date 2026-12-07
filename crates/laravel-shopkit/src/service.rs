@@ -83,7 +83,6 @@ pub struct Hooks {
     pub(crate) login: Vec<InstallHandler>,
     pub(crate) plan_changed: Vec<PlanHandler>,
     pub(crate) register_topics: Vec<String>,
-    pub(crate) script_tags: Vec<String>,
     pub(crate) schedule_renewal: bool,
     pub(crate) web_pixel: Option<Value>,
     pub(crate) login_page: Option<LoginPage>,
@@ -224,6 +223,11 @@ impl ShopKit {
         config.signed_request_max_age_secs = settings.signed_max_age;
         config.shop_base_override = Url::parse(&settings.shop_base_override).ok();
         config.auto_migrate_legacy = settings.auto_migrate_legacy;
+        match settings.app_key() {
+            Ok(Some(key)) => config.app_key = Some(Arc::new(key)),
+            Ok(None) => {}
+            Err(error) => tracing::error!(%error, "application-only tokens are off"),
+        }
         for (shop, client_id, secret) in settings.parsed_shop_apps().into_iter().chain(hooks.shop_apps.iter().cloned())
         {
             match ShopDomain::normalize(&shop) {

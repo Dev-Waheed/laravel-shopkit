@@ -21,7 +21,7 @@ shopify app deploy                # ships extensions with an app version
 | [Web pixels](#web-pixels) | Storefront and checkout sandbox | Your own analytics endpoint | `register_web_pixel`, `upsert_web_pixel` |
 | [Shopify Flow](#shopify-flow) (actions, triggers) | Shopify Flow | Signed POST to your action URL | `FlowAction`, `flow_trigger` |
 | [Shopify Functions](#shopify-functions) | Shopify's runtime | — | `list_functions`, `create_automatic_discount` |
-| [Script tags](#script-tags-legacy) (legacy) | Vintage themes | — | `register_script_tags` |
+| [Script tags](#script-tags-removed) (removed) | — | — | `shopkit:remove-script-tags` |
 
 ## CORS for UI extensions
 
@@ -252,15 +252,18 @@ let discount = functions.iter().find(|f| f.title == "Volume discount").unwrap();
 create_automatic_discount(shop.admin(), &discount.id, "Buy more, save more", "2026-12-01T00:00:00Z").await?;
 ```
 
-## Script tags (legacy)
+## Script tags (removed)
 
-Script tags only run on vintage themes; theme app extensions replace them. If you still support them:
+Shopify stopped accepting new script tags on October 1, 2026 (`scriptTagCreate` returns an error) and stops running the existing ones on March 1, 2027. Stores that still carry an app's script tags show merchants a warning when they install it. ShopKit therefore no longer creates them.
 
-```rust
-ShopKitServiceProvider::new().register_script_tags(["https://cdn.example/widget.js"])
+Move the script to a [theme app extension](#theme-app-extensions) app embed, or to a [web pixel](#web-pixels) if it only collects analytics. Then delete the old tags from every shop:
+
+```shell
+cargo run -- shopkit:remove-script-tags                 # every installed shop
+cargo run -- shopkit:remove-script-tags --shop cool-store.myshopify.com
 ```
 
-or `SHOPKIT_SCRIPT_TAGS=https://cdn.example/widget.js`. Each new install gets them through GraphQL. The REST helper `admin.rest().script_tags()` lists and deletes them.
+From code: `shopkit::core::webhooks::remove_script_tags(&admin)`. The REST helper `admin.rest().script_tags()` lists and deletes them.
 
 ## Webhooks for extension features
 

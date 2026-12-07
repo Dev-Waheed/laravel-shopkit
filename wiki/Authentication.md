@@ -96,7 +96,7 @@ Then:
 use shopkit::SingleStore;
 
 pub async fn sync(SingleStore(admin): SingleStore) -> laravel::Result<String> {
-    let shop = admin.rest().shop().await.map_err(|e| laravel::abort_with(502, e.to_string()))?;
+    let shop = admin.rest().shop().await?;
     Ok(shop["name"].to_string())
 }
 ```

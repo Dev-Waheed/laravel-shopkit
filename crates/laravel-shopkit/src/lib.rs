@@ -164,17 +164,6 @@ impl ShopKitServiceProvider {
         self
     }
 
-    /// Adds these storefront scripts to each newly installed shop (`scriptTagCreate`).
-    /// Legacy: script tags only run on vintage themes; prefer theme app extensions.
-    pub fn register_script_tags<I, T>(mut self, sources: I) -> Self
-    where
-        I: IntoIterator<Item = T>,
-        T: Into<String>,
-    {
-        self.hooks.script_tags.extend(sources.into_iter().map(Into::into));
-        self
-    }
-
     /// Runs `handler` for `shop/redact`, after ShopKit has deleted the shop's tokens and
     /// marked it redacted. Delete the rest of the shop's data here.
     pub fn on_shop_redact<F, Fut>(self, handler: F) -> Self
@@ -244,11 +233,16 @@ impl ServiceProvider for ShopKitServiceProvider {
     fn register(&self, app: &mut Registrar) {
         app.discover(env!("CARGO_CRATE_NAME"));
         app.migrations().add(laravel::db::migrations!("database/migrations"));
+        // `?` on a Shopify call answers 502 Bad Gateway: the request was fine, Shopify
+        // was not.
+        app.errors()
+            .status::<shopkit_core::GraphqlError>(502)
+            .status::<shopkit_core::RestError>(502)
+            .status::<shopkit_core::TokenError>(502);
 
         let settings = app.config().section::<ShopKitConfig>().clone();
         let mut hooks = self.hooks.clone();
         hooks.register_topics.extend(settings.webhooks.iter().map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()));
-        hooks.script_tags.extend(settings.script_tags.iter().map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()));
         let hooks = Arc::new(hooks);
         app.singleton(move |app| {
             let hooks = hooks.clone();

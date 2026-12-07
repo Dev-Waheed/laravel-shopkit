@@ -4,6 +4,26 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Second parity pass (September to December 2026) and Shopify platform changes
+
+#### Added
+- Application-only access tokens (`shopkit_core::app_only`, `TokenManager::app_only_token`): with an app key configured, a shop whose offline token stops working (lost or expired refresh token, a legacy token revoked by a lost migration) keeps working instead of failing with `ReauthorizationRequired`. The fallback ends when the merchant next opens the app. `shopkit:app-key` creates the key pair and prints the JWK for the Dev Dashboard; `SHOPIFY_APP_KEY_ID`, `SHOPIFY_APP_PRIVATE_KEY(_PATH)`.
+- Shopify-forced test charges pass plan checks on stores that cannot pay (partner development, staff/review, sandbox, affiliate), so App Store review and dev stores work; `ShopPlan::forces_test_charges`. The legacy billing return records the charge's real `test` flag.
+- One free trial per shop across reinstalls (legacy billing, `SHOPKIT_BILLING_TRIAL_ONCE`, default on); the day a trial starts counts as used. `shops::reset_trial`, `shops::trial_started_at`; `shopkit_shops.trial_started_at` migration.
+- The usage charge route also reads `description`/`amount` from the query string.
+- `shopkit:remove-script-tags` and `webhooks::remove_script_tags`.
+- `shopkit:doctor` prints a `[network_access]` block and reports whether application-only tokens are on.
+- `?` on a `GraphqlError`, `RestError` or `TokenError` in a handler answers `502`.
+- `FakeShopify::register_app_key`, `revoke_refresh_token`, `app_only_issued`.
+
+#### Removed
+- `register_script_tags` and `SHOPKIT_SCRIPT_TAGS`: Shopify refuses `scriptTagCreate` since October 1, 2026, so every install logged an error.
+
+#### Docs
+- Deployment checklist for Shopify's 2026–2027 security requirements (IP allowlist, expiring-only declaration, network access, script tags); GDPR timing (`customers/redact` now 5 days after the request); README quick start with routes, and a deadlines table.
+
+### First parity pass
+
 Parity with the laravel-shopify fixes announced between November 4 and December 5, 2026 (v27.4.1 to v27.5.0 and later PRs), checked against ShopKit's own behaviour. See PROVENANCE.md.
 
 ### Fixed

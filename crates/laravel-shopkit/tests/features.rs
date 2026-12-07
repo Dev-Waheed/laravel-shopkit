@@ -21,6 +21,11 @@ async fn home(page: EmbeddedPage) -> String {
     format!("Hello {}", page.shop.shop())
 }
 
+async fn shop_id(shop: shopkit::VerifiedShop) -> laravel::Result<String> {
+    let response = shop.admin().graphql("{ shop { id } }").send().await?;
+    Ok(response.data.to_string())
+}
+
 async fn reports(paid: Subscribed) -> String {
     format!("{} on {}", paid.shop.shop(), paid.subscription.name)
 }
@@ -86,6 +91,7 @@ fn configure(fake: &FakeShopify) -> ApplicationBuilder {
             });
             routing.api(|route| {
                 route.get("/reports", reports);
+                route.get("/shop-id", shop_id);
             });
         })
         .refresh_database()
@@ -430,4 +436,117 @@ async fn discount_lookup_applies_to_chosen_shops_only() {
     app.get("/api/shopkit/billing/subscribe?plan=pro").token(&other).await.assert_ok();
     let vars = fake.last_variables().unwrap();
     assert!(vars["lineItems"][0]["plan"]["appRecurringPricingDetails"].get("discount").is_none());
+}
+
+fn test_subscription_api(store_plan: &'static str) -> impl Fn(&str, &Value) -> Value + Send + Sync + 'static {
+    move |_, body| {
+        let query = body["query"].as_str().unwrap_or_default();
+        if query.contains("ShopKitShopPlan") {
+            json!({ "shop": { "plan": { "publicDisplayName": store_plan, "partnerDevelopment": false, "shopifyPlus": false } } })
+        } else if query.contains("currentAppInstallation") {
+            json!({ "currentAppInstallation": { "activeSubscriptions": [
+                { "id": "gid://shopify/AppSubscription/5", "name": "Pro", "status": "ACTIVE", "test": true }
+            ] } })
+        } else {
+            json!({})
+        }
+    }
+}
+
+#[laravel::test]
+async fn shopify_forced_test_charges_pass_on_staff_stores_only() {
+    // Shopify's app reviewers use staff stores, where every charge is a test charge.
+    let fake = FakeShopify::start().await;
+    fake.respond_with(test_subscription_api("Staff"));
+    let app = configure(&fake).create();
+    let token = app.scope(async || mint_session_token("review.myshopify.com", "1", now(), 60)).await;
+    app.get("/api/reports").token(&token).await.assert_ok().assert_see("on Pro");
+
+    // On a paying store a test charge still does not unlock the app.
+    let fake = FakeShopify::start().await;
+    fake.respond_with(test_subscription_api("Basic"));
+    let app = configure(&fake).create();
+    let token = app.scope(async || mint_session_token("real.myshopify.com", "1", now(), 60)).await;
+    app.get("/api/reports").token(&token).await.assert_status(402);
+}
+
+#[cfg(feature = "legacy-billing")]
+#[laravel::test]
+async fn reinstalling_does_not_start_a_new_trial() {
+    use shopkit::core::billing::sign_return_state;
+    use shopkit::core::secret::Secret;
+
+    const SHOP: &str = "trial.myshopify.com";
+    let fake = FakeShopify::start().await;
+    fake.respond_with(|shop, body| {
+        let query = body["query"].as_str().unwrap_or_default();
+        if query.contains("node(id") {
+            json!({ "node": { "id": "gid://shopify/AppSubscription/1", "name": "Pro", "status": "ACTIVE", "test": false, "trialDays": 7 } })
+        } else {
+            shopify_api(shop, body, None)
+        }
+    });
+    let app = configure(&fake).create();
+    let shop = ShopDomain::parse(SHOP).unwrap();
+    let token = app.scope(async || mint_session_token(SHOP, "1", now(), 60)).await;
+    app.get(format!("/?embedded=1&shop={SHOP}&id_token={token}")).await.assert_ok();
+
+    app.get("/api/shopkit/billing/subscribe?plan=pro").token(&token).await.assert_ok();
+    assert_eq!(fake.last_variables().unwrap()["trialDays"], 7, "first subscription: full trial");
+    let state = app.scope(async || sign_return_state(&Secret::new(CLIENT_SECRET), &shop, "Pro", now() + 600)).await;
+    let encoded = url::form_urlencoded::byte_serialize(state.as_bytes()).collect::<String>();
+    app.get(format!("/api/shopkit/billing/return?state={encoded}&charge_id=1")).await.assert_status(302);
+
+    // Uninstall and come back three days later.
+    send_webhook(&app, "app/uninstalled", SHOP, "wh-trial-bye", json!({})).await.assert_ok();
+    app.travel(std::time::Duration::from_secs(3 * 86_400));
+    let token = app.scope(async || mint_session_token(SHOP, "1", now(), 60)).await;
+    app.get(format!("/?embedded=1&shop={SHOP}&id_token={token}")).await.assert_ok();
+    app.get("/api/shopkit/billing/subscribe?plan=pro").token(&token).await.assert_ok();
+    assert_eq!(fake.last_variables().unwrap()["trialDays"], 3, "7 days minus 4 used (the start day counts)");
+
+    app.scope(async || shopkit::shops::reset_trial(&shop).await.unwrap()).await;
+    app.get("/api/shopkit/billing/subscribe?plan=pro").token(&token).await.assert_ok();
+    assert_eq!(fake.last_variables().unwrap()["trialDays"], 7, "reset_trial gives a fresh trial");
+}
+
+#[laravel::test]
+async fn application_only_tokens_keep_a_shop_working_without_a_refresh_token() {
+    const SHOP: &str = "orphan.myshopify.com";
+    let fake = FakeShopify::start().await;
+    fake.respond_with(|shop, body| shopify_api(shop, body, Some("Pro")));
+    let key = shopkit::core::app_only::AppKey::generate("test-key").unwrap();
+    fake.register_app_key(&key.public_jwk());
+    let pem = key.to_pem().replace('\n', "\\n");
+    let app = configure(&fake)
+        .with_envs([("SHOPIFY_APP_KEY_ID", "test-key".to_owned()), ("SHOPIFY_APP_PRIVATE_KEY", pem)])
+        .create();
+    let token = app.scope(async || mint_session_token(SHOP, "1", now(), 60)).await;
+    app.get(format!("/?embedded=1&shop={SHOP}&id_token={token}")).await.assert_ok();
+
+    // Two hours later the access token has expired and the refresh token is gone.
+    fake.revoke_refresh_token(SHOP);
+    app.travel(std::time::Duration::from_secs(2 * 3600));
+    let shop = ShopDomain::parse(SHOP).unwrap();
+    let plan = app
+        .scope(async || {
+            let shopkit = laravel::resolve::<shopkit::ShopKit>().await.unwrap();
+            shopkit::core::billing::active_subscriptions(&shopkit.admin_for_installed(&shop)).await.unwrap()
+        })
+        .await;
+    assert_eq!(plan[0].name, "Pro");
+    assert_eq!(fake.app_only_issued(), 1);
+}
+
+#[laravel::test]
+async fn question_mark_on_a_shopify_error_answers_bad_gateway() {
+    const SHOP: &str = "gateway.myshopify.com";
+    let fake = FakeShopify::start().await;
+    fake.respond_with(|_, _| json!({ "shop": { "id": "gid://shopify/Shop/1" } }));
+    let app = configure(&fake).create();
+    let token = app.scope(async || mint_session_token(SHOP, "1", now(), 60)).await;
+    app.get("/api/shop-id").token(&token).await.assert_ok().assert_see("gid://shopify/Shop/1");
+    fake.revoke_access_token(SHOP);
+    fake.revoke_refresh_token(SHOP);
+    app.get("/api/shop-id").token(&token).await.assert_status(502);
 }

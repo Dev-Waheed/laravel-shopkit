@@ -18,12 +18,15 @@
 | Free access for some store plans | `SHOPKIT_FREE_FOR_DEV_STORES`, `SHOPKIT_FREE_SHOP_PLANS` |
 | Custom billing declined page | `SHOPKIT_BILLING_DECLINED_URL` |
 | App proxy middleware | `AppProxy` |
-| Script tags on install | `.register_script_tags([...])` |
+| Script tags on install | Removed (Shopify refuses new script tags since October 2026); `shopkit:remove-script-tags` cleans up old ones |
 | Expiring-token migration and renewal commands | `shopkit:migrate-tokens`, `shopkit:refresh-tokens`; `shopkit:recover-token` for a lost migration |
 | Percentage discounts for particular merchants | `.discount_for(..)` or `BillingPlan::discount` (`legacy-billing`) |
 | Route prefix setting | `SHOPKIT_ROUTE_PREFIX` |
 | Manual routes (turning built-in routes off) | `SHOPKIT_DISABLED_ROUTES` |
-| Webhooks and script tags listed in config | `SHOPKIT_WEBHOOKS`, `SHOPKIT_SCRIPT_TAGS` |
+| Webhooks listed in config | `SHOPKIT_WEBHOOKS` |
+| Old API secret during a rotation (`SHOPIFY_API_SECRET_OLD`) | `SHOPIFY_API_SECRET_PREVIOUS` |
+| Application-only offline access | Built in: `shopkit:app-key`, then shops survive a lost refresh token |
+| Remaining trial days on reinstall | Built in (`SHOPKIT_BILLING_TRIAL_ONCE`) |
 | Grandfathered shops | `shopkit::shops::set_grandfathered` |
 | Usage charge route | `POST /api/shopkit/billing/usage` |
 | Plan upgrades and downgrades | `subscribe?plan=..&replace=..` |

@@ -19,6 +19,7 @@
 //! ShopKit is an independent project, not affiliated with Shopify Inc. or Laravel.
 //! It is written from Shopify's public documentation; see `CLEANROOM.md`.
 
+pub mod app_only;
 pub mod billing;
 pub mod clock;
 pub mod config;

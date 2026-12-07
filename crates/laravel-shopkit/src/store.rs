@@ -304,6 +304,46 @@ pub(crate) async fn set_shop_status(shop: &ShopDomain, status: &str) -> laravel:
     Ok(changed > 0)
 }
 
+#[cfg(feature = "legacy-billing")]
+/// Notes when the shop's first free trial began (legacy billing). Kept across
+/// uninstalls, so reinstalling does not start a new trial.
+pub(crate) async fn start_trial(shop: &ShopDomain, trial_days: i64) {
+    if trial_days <= 0 {
+        return;
+    }
+    let result = db::table("shopkit_shops")
+        .filter(col("domain").eq(shop.as_str()) & col("trial_started_at").is_null())
+        .update(values! { trial_started_at: unix_now() })
+        .await;
+    if let Err(error) = result {
+        tracing::warn!(%error, %shop, "could not record the trial start");
+    }
+}
+
+#[cfg(feature = "legacy-billing")]
+/// Trial days left for `shop` on a plan offering `plan_days`. The day a trial started
+/// counts as used, so installing and uninstalling on the same day still uses it up.
+pub(crate) async fn remaining_trial_days(shop: &ShopDomain, plan_days: u32) -> u32 {
+    if plan_days == 0 {
+        return 0;
+    }
+    let started: Option<Option<i64>> = match db::table("shopkit_shops")
+        .filter(col("domain").eq(shop.as_str()))
+        .use_write_connection()
+        .value("trial_started_at")
+        .await
+    {
+        Ok(value) => value,
+        Err(error) => {
+            tracing::warn!(%error, %shop, "could not read the trial start; offering the full trial");
+            return plan_days;
+        }
+    };
+    let Some(started) = started.flatten() else { return plan_days };
+    let used = (unix_now() - started).max(0) / 86_400 + 1;
+    u32::try_from(i64::from(plan_days) - used).unwrap_or(0)
+}
+
 /// When the shop was last installed (unix seconds), if ShopKit has seen it.
 pub(crate) async fn installed_at(shop: &ShopDomain) -> laravel::Result<Option<i64>> {
     let value: Option<Option<i64>> = db::table("shopkit_shops")

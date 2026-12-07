@@ -48,6 +48,10 @@ pub struct AppConfig {
     /// Per-shop app credentials, for several custom apps served by one codebase. Shops
     /// not listed use `client_id` and `client_secret`.
     pub shop_apps: HashMap<ShopDomain, AppCredentials>,
+    /// The app's private key for application-only access tokens. When set, a shop whose
+    /// offline token can no longer be used keeps working through an application-only
+    /// token instead of waiting for the merchant to reopen the app.
+    pub app_key: Option<std::sync::Arc<crate::app_only::AppKey>>,
 }
 
 impl AppConfig {
@@ -65,6 +69,7 @@ impl AppConfig {
             auto_migrate_legacy: true,
             shop_base_override: None,
             shop_apps: HashMap::new(),
+            app_key: None,
         }
     }
 

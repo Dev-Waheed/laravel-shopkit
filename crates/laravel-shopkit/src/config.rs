@@ -9,6 +9,9 @@ use laravel::config::Section;
 /// | `SHOPIFY_API_KEY` | The app's client ID | — |
 /// | `SHOPIFY_API_SECRET` | The app's client secret | — |
 /// | `SHOPIFY_API_SECRET_PREVIOUS` | A rotated-out secret still accepted | — |
+/// | `SHOPIFY_APP_KEY_ID` | Key ID of the app's public key, for application-only tokens | — |
+/// | `SHOPIFY_APP_PRIVATE_KEY_PATH` | File with the app's private key (PEM) | — |
+/// | `SHOPIFY_APP_PRIVATE_KEY` | The private key itself (`\n` for line breaks) | — |
 /// | `SHOPIFY_APP_URL` | Public app URL (falls back to `APP_URL`) | — |
 /// | `SHOPIFY_API_VERSION` | Admin API version | `2026-10` |
 /// | `SHOPIFY_APP_HANDLE` | The app's handle, for the plan page URL | — |
@@ -25,14 +28,14 @@ use laravel::config::Section;
 /// | `SHOPKIT_CORS_ORIGINS` | Allowed extension origins, comma-separated | `https://extensions.shopifycdn.com` |
 /// | `SHOPKIT_DISABLED_ROUTES` | Built-in routes to leave out: `webhooks`, `bounce`, `auth`, `billing` | — |
 /// | `SHOPKIT_WEBHOOKS` | Topics to subscribe each new install to, comma-separated | — |
-/// | `SHOPKIT_SCRIPT_TAGS` | Script URLs to add to each new install, comma-separated | — |
 /// | `SHOPKIT_SHOP_APPS` | Per-shop apps: `store=client_id:secret;other=client_id:secret` | — |
 /// | `SHOPKIT_BILLING_TEST` | Create legacy Billing API charges as test charges (refused in production) | `false` |
 /// | `SHOPKIT_ROUTE_PREFIX` | Prefix for ShopKit's routes inside the `api` group | `shopkit` |
 /// | `SHOPKIT_JWT_LEEWAY` | Session token clock leeway, seconds (0–10) | `5` |
 /// | `SHOPKIT_REFRESH_SKEW` | Refresh tokens this many seconds early | `300` |
 /// | `SHOPKIT_SIGNED_MAX_AGE` | Max age of signed proxy/OAuth requests, seconds | `300` |
-/// | `SHOPKIT_BILLING_ALLOW_TEST` | Accept test subscriptions in plan checks | `false` |
+/// | `SHOPKIT_BILLING_ALLOW_TEST` | Accept test subscriptions in plan checks (dev and staff stores always pass) | `false` |
+/// | `SHOPKIT_BILLING_TRIAL_ONCE` | One free trial per shop across reinstalls (legacy billing) | `true` |
 ///
 /// The `SHOPIFY_*` names describe what the values are; they match what the Shopify CLI
 /// writes for you.
@@ -47,6 +50,15 @@ pub struct ShopKitConfig {
     /// A previous client secret, during rotation.
     #[env("SHOPIFY_API_SECRET_PREVIOUS", default = "")]
     pub api_secret_previous: String,
+    /// Key ID of the app's public key in the Dev Dashboard, for application-only tokens.
+    #[env("SHOPIFY_APP_KEY_ID", default = "")]
+    pub app_key_id: String,
+    /// The app's private key (PEM; `\n` escapes allowed), for application-only tokens.
+    #[env("SHOPIFY_APP_PRIVATE_KEY", default = "")]
+    pub app_private_key: String,
+    /// A file holding the app's private key (PEM), instead of `SHOPIFY_APP_PRIVATE_KEY`.
+    #[env("SHOPIFY_APP_PRIVATE_KEY_PATH", default = "")]
+    pub app_private_key_path: String,
     /// Public app URL.
     #[env("SHOPIFY_APP_URL", default = "")]
     pub app_url: String,
@@ -98,9 +110,6 @@ pub struct ShopKitConfig {
     /// Topics to register on install.
     #[env("SHOPKIT_WEBHOOKS", separator = ",")]
     pub webhooks: Vec<String>,
-    /// Script tags to add on install.
-    #[env("SHOPKIT_SCRIPT_TAGS", separator = ",")]
-    pub script_tags: Vec<String>,
     /// Per-shop app credentials.
     #[env("SHOPKIT_SHOP_APPS", default = "")]
     pub shop_apps: String,
@@ -116,6 +125,9 @@ pub struct ShopKitConfig {
     /// Max age of signed requests.
     #[env("SHOPKIT_SIGNED_MAX_AGE", default = 300)]
     pub signed_max_age: i64,
+    /// Give each shop one free trial, however often it reinstalls (legacy billing).
+    #[env("SHOPKIT_BILLING_TRIAL_ONCE", default = true)]
+    pub billing_trial_once: bool,
     /// Accept test subscriptions.
     #[env("SHOPKIT_BILLING_ALLOW_TEST", default = false)]
     pub billing_allow_test: bool,
@@ -141,6 +153,19 @@ impl std::fmt::Debug for ShopKitConfig {
 }
 
 impl ShopKitConfig {
+    /// The app key for application-only tokens, if configured.
+    pub fn app_key(&self) -> Result<Option<shopkit_core::app_only::AppKey>, String> {
+        let pem = if !self.app_private_key.trim().is_empty() {
+            self.app_private_key.replace("\\n", "\n")
+        } else if !self.app_private_key_path.trim().is_empty() {
+            std::fs::read_to_string(self.app_private_key_path.trim())
+                .map_err(|e| format!("could not read SHOPIFY_APP_PRIVATE_KEY_PATH: {e}"))?
+        } else {
+            return Ok(None);
+        };
+        shopkit_core::app_only::AppKey::from_pem(&self.app_key_id, &pem).map(Some).map_err(|e| e.to_string())
+    }
+
     /// Whether a built-in route group is turned on.
     pub fn route_enabled(&self, name: &str) -> bool {
         !self.disabled_routes.iter().any(|r| r.trim().eq_ignore_ascii_case(name))

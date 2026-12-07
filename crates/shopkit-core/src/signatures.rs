@@ -231,6 +231,31 @@ mod tests {
     }
 
     #[test]
+    fn empty_values_are_signed_as_key_equals() {
+        // Shopify signs `?foo=` as `foo=`; dropping the key would break the HMAC.
+        let secret = Secret::new("hush");
+        let mut params = p(&[("shop", "a.myshopify.com"), ("foo", ""), ("timestamp", "1000")]);
+        assert_eq!(oauth_message(&params), "foo=&shop=a.myshopify.com&timestamp=1000");
+        let sig = sign_oauth_query(&secret, &params);
+        params.push(("hmac".into(), sig));
+        assert!(verify_oauth_query(&[&secret], &params, 1000, Some(60)).is_ok());
+        let proxy = p(&[("shop", "a.myshopify.com"), ("q", ""), ("timestamp", "1000")]);
+        assert_eq!(proxy_message(&proxy), "q=shop=a.myshopify.comtimestamp=1000");
+    }
+
+    #[test]
+    fn a_rotated_secret_still_verifies_during_the_rotation() {
+        let (new, old) = (Secret::new("new"), Secret::new("old"));
+        let mut params = p(&[("shop", "a.myshopify.com"), ("timestamp", "1000")]);
+        let sig = sign_oauth_query(&old, &params);
+        params.push(("hmac".into(), sig));
+        assert!(verify_oauth_query(&[&new, &old], &params, 1000, None).is_ok());
+        assert!(verify_oauth_query(&[&new], &params, 1000, None).is_err());
+        let body = b"{}";
+        assert!(verify_webhook(&[&new, &old], body, Some(&sign_webhook(&old, body))).is_ok());
+    }
+
+    #[test]
     fn oauth_array_params() {
         let params = p(&[("ids[]", "1"), ("ids[]", "2"), ("shop", "a.myshopify.com")]);
         assert_eq!(oauth_message(&params), r#"ids=["1", "2"]&shop=a.myshopify.com"#);

@@ -10,8 +10,7 @@ pub async fn products(shop: VerifiedShop) -> laravel::Result<Json<Value>> {
         .admin()
         .graphql("query { products(first: 25, sortKey: UPDATED_AT, reverse: true) { nodes { id title status } } }")
         .send()
-        .await
-        .map_err(|e| laravel::abort_with(502, e.to_string()))?;
+        .await?;
     Ok(Json(response.data["products"]["nodes"].clone()))
 }
 ```
@@ -41,8 +40,7 @@ impl ImportCatalogue {
     async fn handle(self, shopkit: Inject<shopkit::ShopKit>) -> laravel::Result<()> {
         let shop = shopkit::ShopDomain::parse(&self.shop).map_err(|e| laravel::abort_with(500, e.to_string()))?;
         let admin = shopkit.admin_for_installed(&shop);
-        let id = admin.start_bulk_query("{ products { edges { node { id title } } } }").await
-            .map_err(|e| laravel::abort_with(502, e.to_string()))?;
+        let id = admin.start_bulk_query("{ products { edges { node { id title } } } }").await?;
         // Store `id`; finish in the bulk_operations/finish webhook handler.
         Ok(())
     }
@@ -98,7 +96,7 @@ pub async fn save_settings(shop: VerifiedShop, Json(input): Json<Value>) -> lara
         key: "badge_color".into(),
         kind: "single_line_text_field".into(),
         value: input["badge_color"].as_str().unwrap_or("#000000").to_owned(),
-    }]).await.map_err(|e| laravel::abort_with(502, e.to_string()))?;
+    }]).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 ```
@@ -111,7 +109,7 @@ In Liquid: `{{ app.metafields.settings.badge_color }}`.
 use shopkit::core::extensions::{EmbedStatus, app_embed_status};
 
 pub async fn onboarding(shop: VerifiedShop, shopkit: Inject<shopkit::ShopKit>) -> laravel::Result<Json<Value>> {
-    let status = app_embed_status(shop.admin(), "app-embed").await.map_err(|e| laravel::abort_with(502, e.to_string()))?;
+    let status = app_embed_status(shop.admin(), "app-embed").await?;
     Ok(Json(json!({
         "embed_enabled": status == EmbedStatus::Enabled,
         "enable_url": shopkit.enable_app_embed_url(shop.shop(), "app-embed", None),
@@ -139,7 +137,7 @@ pub async fn add_tag(action: FlowAction) -> laravel::Result<Response> {
     let admin = action.admin().await?;
     admin.graphql("mutation($id: ID!, $tags: [String!]!) { tagsAdd(id: $id, tags: $tags) { userErrors { message } } }")
         .variables(json!({ "id": order_id, "tags": ["flow"] }))
-        .send().await.map_err(|e| laravel::abort_with(502, e.to_string()))?;
+        .send().await?;
     Ok(StatusCode::OK.into_response())
 }
 ```

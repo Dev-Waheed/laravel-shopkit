@@ -49,12 +49,27 @@ pub struct TokenManager {
     client: TokenClient,
     clock: SharedClock,
     locks: Arc<Mutex<HashMap<ShopDomain, Arc<tokio::sync::Mutex<()>>>>>,
+    app_only: Arc<Mutex<HashMap<ShopDomain, AppOnlyEntry>>>,
+}
+
+/// The `version` of a token from [`TokenManager::app_only_token`]. Such tokens are never
+/// stored; the version tells [`TokenManager::refresh`] which kind of token got a `401`.
+pub const APP_ONLY_VERSION: i64 = -1;
+
+#[derive(Debug, Clone)]
+struct AppOnlyEntry {
+    token: OfflineToken,
+    /// Renew after this time (a random 3 to 8 minutes before expiry, so servers spread out).
+    renew_at: i64,
+    /// The stored token's version when this shop fell back. A new stored token (the
+    /// merchant reopened the app) ends the fallback.
+    fallback_from: Option<i64>,
 }
 
 impl TokenManager {
     /// A manager over this store.
     pub fn new(config: Arc<AppConfig>, store: Arc<dyn TokenStore>, client: TokenClient, clock: SharedClock) -> Self {
-        Self { config, store, client, clock, locks: Arc::default() }
+        Self { config, store, client, clock, locks: Arc::default(), app_only: Arc::default() }
     }
 
     /// The app settings.
@@ -85,8 +100,11 @@ impl TokenManager {
     pub async fn ensure_installed(&self, claims: &SessionClaims, session_token: &str) -> Result<Installed, TokenError> {
         let shop = &claims.shop;
         match self.fresh_offline(shop).await {
-            // A legacy non-expiring token is upgraded by the exchange below.
-            Ok(token) if token.is_expiring() => return Ok(Installed { token, newly_installed: false }),
+            // A legacy non-expiring token is upgraded by the exchange below, and a shop on
+            // application-only tokens gets a real offline token again.
+            Ok(token) if token.is_expiring() && token.version != APP_ONLY_VERSION => {
+                return Ok(Installed { token, newly_installed: false });
+            }
             Ok(_) => {}
             Err(TokenError::NotInstalled(_) | TokenError::ReauthorizationRequired(_)) => {}
             Err(other) => return Err(other),
@@ -99,6 +117,7 @@ impl TokenManager {
         if let Some(token) = &existing
             && token.is_expiring()
             && !token.needs_refresh(self.now(), self.config.refresh_skew_secs)
+            && !self.is_app_only(shop)
         {
             return Ok(Installed { token: token.clone(), newly_installed: false });
         }
@@ -107,6 +126,7 @@ impl TokenManager {
             SaveOutcome::Saved(version) => version,
             SaveOutcome::Conflict => return Err(StoreError::msg("unconditional save reported a conflict").into()),
         };
+        self.end_fallback(shop);
         Ok(Installed { token: OfflineToken { version, ..token }, newly_installed: existing.is_none() })
     }
 
@@ -125,10 +145,20 @@ impl TokenManager {
     }
 
     /// The shop's offline token, refreshed first if it expires soon.
+    ///
+    /// With an app key configured, a shop whose stored token can no longer be used gets
+    /// an application-only token instead of [`TokenError::ReauthorizationRequired`].
     pub async fn fresh_offline(&self, shop: &ShopDomain) -> Result<OfflineToken, TokenError> {
         let token = self.store.offline(shop).await?.ok_or_else(|| TokenError::NotInstalled(shop.clone()))?;
         if self.store.is_pinned(shop) {
             return Ok(token);
+        }
+        if let Some(from) = self.fallback_from(shop) {
+            if from == Some(token.version) {
+                return self.app_only_token(shop).await;
+            }
+            // A new token was stored since the fallback, so the shop is back to normal.
+            self.end_fallback(shop);
         }
         if !token.is_expiring() && self.config.auto_migrate_legacy {
             match self.migrate_legacy(shop).await {
@@ -178,20 +208,32 @@ impl TokenManager {
         let _guard = lock.lock().await;
 
         let current = self.store.offline(shop).await?.ok_or_else(|| TokenError::NotInstalled(shop.clone()))?;
+        if seen_version == Some(APP_ONLY_VERSION) {
+            // Shopify refused an application-only token: get another one.
+            self.end_fallback(shop);
+            return self.fall_back(shop, current.version, TokenError::ReauthorizationRequired(shop.clone())).await;
+        }
         let now = self.now();
         let already_refreshed = seen_version.is_some_and(|seen| current.version != seen);
         if already_refreshed && !current.needs_refresh(now, self.config.refresh_skew_secs) {
             return Ok(current);
         }
-        if !current.is_expiring() || self.store.is_pinned(shop) {
-            // Legacy and pinned tokens cannot be refreshed.
+        if self.store.is_pinned(shop) {
+            return Ok(current);
+        }
+        if !current.is_expiring() {
+            // A legacy token cannot be refreshed. After a 401 it has been revoked (for
+            // example by a migration whose result was lost).
+            if seen_version.is_some() && self.config.app_key.is_some() {
+                return self.fall_back(shop, current.version, TokenError::ReauthorizationRequired(shop.clone())).await;
+            }
             return Ok(current);
         }
         if !current.can_refresh(now) {
-            return Err(TokenError::ReauthorizationRequired(shop.clone()));
+            return self.fall_back(shop, current.version, TokenError::ReauthorizationRequired(shop.clone())).await;
         }
         let Some(refresh_token) = &current.refresh_token else {
-            return Err(TokenError::ReauthorizationRequired(shop.clone()));
+            return self.fall_back(shop, current.version, TokenError::ReauthorizationRequired(shop.clone())).await;
         };
 
         let fresh = match self.client.refresh(&self.config, shop, refresh_token, now).await {
@@ -203,7 +245,7 @@ impl TokenManager {
                 {
                     return Ok(latest);
                 }
-                return Err(TokenError::ReauthorizationRequired(shop.clone()));
+                return self.fall_back(shop, current.version, TokenError::ReauthorizationRequired(shop.clone())).await;
             }
             Err(other) => return Err(other.into()),
         };
@@ -282,7 +324,108 @@ impl TokenManager {
 
     /// Forgets every token for a shop.
     pub async fn forget(&self, shop: &ShopDomain) -> Result<(), TokenError> {
+        self.end_fallback(shop);
         self.store.forget_shop(shop).await?;
         Ok(())
+    }
+
+    /// An application-only access token for an installed shop (needs `app_key` in the
+    /// config). Cached in memory and renewed a few minutes before it expires. Use it
+    /// directly for background work, or let [`fresh_offline`](Self::fresh_offline) fall
+    /// back to it when a shop's offline token stops working.
+    pub async fn app_only_token(&self, shop: &ShopDomain) -> Result<OfflineToken, TokenError> {
+        if let Some(entry) = self.app_only_entry(shop)
+            && self.now() < entry.renew_at
+        {
+            return Ok(entry.token);
+        }
+        let lock = self.lock_for(shop);
+        let _guard = lock.lock().await;
+        self.app_only_token_unlocked(shop).await
+    }
+
+    /// [`app_only_token`](Self::app_only_token) for callers already holding the shop's lock.
+    async fn app_only_token_unlocked(&self, shop: &ShopDomain) -> Result<OfflineToken, TokenError> {
+        let now = self.now();
+        if let Some(entry) = self.app_only_entry(shop)
+            && now < entry.renew_at
+        {
+            return Ok(entry.token);
+        }
+        let key = self.config.app_key.clone().ok_or_else(|| TokenError::ReauthorizationRequired(shop.clone()))?;
+        let fresh = self.client.app_only(&self.config, shop, &key, now).await?;
+        let token = OfflineToken {
+            access_token: fresh.access_token,
+            access_expires_at: Some(fresh.expires_at),
+            refresh_token: None,
+            refresh_expires_at: None,
+            scopes: fresh.scopes,
+            version: APP_ONLY_VERSION,
+        };
+        let jitter = {
+            let mut byte = [0u8; 1];
+            getrandom::fill(&mut byte).map_or(0, |()| i64::from(byte[0]) * 300 / 255)
+        };
+        let renew_at = (fresh.expires_at - 180 - jitter).max(now + 60);
+        let mut cache = self.app_only.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let fallback_from = cache.get(shop).and_then(|e| e.fallback_from);
+        cache.insert(shop.clone(), AppOnlyEntry { token: token.clone(), renew_at, fallback_from });
+        Ok(token)
+    }
+
+    /// Whether `shop` is currently served by application-only tokens because its
+    /// offline token stopped working.
+    pub fn is_app_only(&self, shop: &ShopDomain) -> bool {
+        self.fallback_from(shop).is_some()
+    }
+
+    fn app_only_entry(&self, shop: &ShopDomain) -> Option<AppOnlyEntry> {
+        self.app_only.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(shop).cloned()
+    }
+
+    fn fallback_from(&self, shop: &ShopDomain) -> Option<Option<i64>> {
+        self.app_only_entry(shop).map(|e| e.fallback_from).filter(Option::is_some)
+    }
+
+    fn end_fallback(&self, shop: &ShopDomain) {
+        self.app_only.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(shop);
+    }
+
+    /// Switches `shop` to application-only tokens when an app key is configured, or
+    /// returns `cause`.
+    async fn fall_back(
+        &self,
+        shop: &ShopDomain,
+        stored_version: i64,
+        cause: TokenError,
+    ) -> Result<OfflineToken, TokenError> {
+        if self.config.app_key.is_none() {
+            return Err(cause);
+        }
+        tracing::warn!(%shop, "offline token unusable; using an application-only token until the merchant reopens the app");
+        {
+            let mut cache = self.app_only.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            match cache.get_mut(shop) {
+                Some(entry) => entry.fallback_from = Some(stored_version),
+                None => {
+                    cache.insert(
+                        shop.clone(),
+                        AppOnlyEntry {
+                            token: OfflineToken {
+                                access_token: crate::secret::Secret::new(String::new()),
+                                access_expires_at: Some(0),
+                                refresh_token: None,
+                                refresh_expires_at: None,
+                                scopes: String::new(),
+                                version: APP_ONLY_VERSION,
+                            },
+                            renew_at: i64::MIN,
+                            fallback_from: Some(stored_version),
+                        },
+                    );
+                }
+            }
+        }
+        self.app_only_token_unlocked(shop).await
     }
 }

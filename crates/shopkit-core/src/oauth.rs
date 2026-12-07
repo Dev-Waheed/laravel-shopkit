@@ -246,6 +246,47 @@ fn offline_from(response: TokenResponse, now: i64) -> OfflineToken {
     }
 }
 
+/// An application-only access token: about an hour of GraphQL Admin API access, with no
+/// refresh token. Get another one the same way when it runs out.
+#[derive(Debug, Clone)]
+pub struct AppOnlyToken {
+    /// The access token.
+    pub access_token: Secret,
+    /// When it expires (unix seconds).
+    pub expires_at: i64,
+    /// The scopes the store granted the installation.
+    pub scopes: String,
+}
+
+impl TokenClient {
+    /// Gets an application-only access token for an installed store, signing a fresh
+    /// client assertion with `key`. Sends no client secret: Shopify rejects requests
+    /// that use two ways to authenticate.
+    pub async fn app_only(
+        &self,
+        config: &AppConfig,
+        shop: &ShopDomain,
+        key: &crate::app_only::AppKey,
+        now: i64,
+    ) -> Result<AppOnlyToken, ExchangeError> {
+        let client_id = config.client_id_for(shop);
+        let assertion =
+            key.client_assertion(client_id, shop, now).map_err(|e| ExchangeError::Transport(e.to_string()))?;
+        let form = [
+            ("grant_type", "client_credentials"),
+            ("client_id", client_id),
+            ("client_assertion_type", crate::app_only::CLIENT_ASSERTION_TYPE),
+            ("client_assertion", assertion.as_str()),
+        ];
+        let response = self.post(config, shop, &form, false).await?;
+        Ok(AppOnlyToken {
+            access_token: Secret::new(response.access_token),
+            expires_at: now + response.expires_in.unwrap_or(3600),
+            scopes: response.scope,
+        })
+    }
+}
+
 /// The URL that asks a merchant to install the app (authorization code grant). Send the
 /// browser there top-level. `state` must be a fresh random value that you also store in
 /// a cookie and check on the callback.

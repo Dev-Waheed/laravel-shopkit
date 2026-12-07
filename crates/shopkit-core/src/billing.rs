@@ -75,7 +75,18 @@ pub async fn check_plan(
     allow_test: bool,
 ) -> Result<PlanCheck, GraphqlError> {
     let subscriptions = active_subscriptions(admin).await?;
-    Ok(classify(&subscriptions, plans, allow_test, || pricing_page_url(admin.shop(), app_handle)))
+    let check = classify(&subscriptions, plans, allow_test, || pricing_page_url(admin.shop(), app_handle));
+    // Shopify turns every charge on a development, staff or sandbox store into a test
+    // charge, whatever the app asked for. Those stores (and Shopify's own app reviewers)
+    // must still get in, so a test subscription counts when the store cannot pay.
+    if !allow_test
+        && matches!(check, PlanCheck::ChoosePlan(_))
+        && subscriptions.iter().any(|s| s.test)
+        && shop_plan(admin).await.is_ok_and(|plan| plan.forces_test_charges())
+    {
+        return Ok(classify(&subscriptions, plans, true, || pricing_page_url(admin.shop(), app_handle)));
+    }
+    Ok(check)
 }
 
 fn classify(
@@ -123,6 +134,18 @@ pub struct ShopPlan {
     pub partner_development: bool,
     /// Whether it is a Shopify Plus store.
     pub shopify_plus: bool,
+}
+
+impl ShopPlan {
+    /// Whether Shopify makes every app charge on this store a test charge: partner
+    /// development stores, staff and review stores, sandboxes and affiliate stores.
+    pub fn forces_test_charges(&self) -> bool {
+        let name = self.display_name.to_ascii_lowercase();
+        self.partner_development
+            || ["develop", "staff", "sandbox", "affiliate", "partner test", "partner_test"]
+                .iter()
+                .any(|marker| name.contains(marker))
+    }
 }
 
 /// Reads the store's Shopify plan.
@@ -556,6 +579,22 @@ mod tests {
         assert_eq!(decide(&subs, &["pro"], true).unwrap().name, "Pro");
         assert_eq!(decide(&subs, &["basic"], true), None, "frozen is not active");
         assert_eq!(decide(&subs, &[], true).unwrap().name, "Pro");
+    }
+
+    #[test]
+    fn stores_that_cannot_pay_get_test_charges() {
+        let plan = |name: &str, dev: bool| ShopPlan {
+            display_name: name.into(),
+            partner_development: dev,
+            shopify_plus: false,
+        };
+        assert!(plan("Development", true).forces_test_charges());
+        assert!(plan("Staff", false).forces_test_charges(), "review stores are staff stores, not dev stores");
+        assert!(plan("Shopify Plus Partner Sandbox", false).forces_test_charges());
+        assert!(plan("Developer Preview", false).forces_test_charges());
+        assert!(!plan("Basic", false).forces_test_charges());
+        assert!(!plan("Shopify Plus", false).forces_test_charges());
+        assert!(!plan("Trial", false).forces_test_charges(), "trial stores pay once they pick a plan");
     }
 
     #[test]

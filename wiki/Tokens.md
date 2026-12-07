@@ -24,7 +24,39 @@ If Shopify still answers `401`, ShopKit refreshes once more and retries.
 
 ## When a refresh token expires
 
-A shop that nobody uses for about 90 days loses its refresh token. Its API calls fail with `ReauthorizationRequired` until a merchant opens the app, when the embedded load runs a new token exchange.
+A shop that nobody uses for about 90 days loses its refresh token. Without an app key (below), its API calls fail with `ReauthorizationRequired` until a merchant opens the app, when the embedded load runs a new token exchange.
+
+## Application-only tokens (recommended)
+
+Shopify can give your server a token for any store that installed the app, without a merchant and without a refresh token. The app proves who it is by signing a short JWT with its own private key. Each token lasts about an hour, and asking for a new one does not revoke the current one.
+
+ShopKit uses them as a safety net. When a shop's offline token stops working (its refresh token expired or was lost, or a legacy token was revoked by a migration whose result was lost), API calls switch to application-only tokens instead of failing. When the merchant next opens the app, the normal token exchange stores a real offline token and the fallback ends. Uninstalled shops never get one.
+
+Set it up once:
+
+```shell
+cargo run -- shopkit:app-key
+```
+
+1. The command writes the private key to `storage/shopkit-app-key.pem` and prints a public key (JWK).
+2. In the Dev Dashboard, open your app → **Settings** → **Credentials** → **Public keys**, and add the JWK.
+3. Add the two lines it prints to `.env`:
+
+```dotenv
+SHOPIFY_APP_KEY_ID=shopkit-1
+SHOPIFY_APP_PRIVATE_KEY_PATH=storage/shopkit-app-key.pem
+# or the PEM itself, with \n for line breaks:
+# SHOPIFY_APP_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----"
+```
+
+`shopkit:doctor` shows whether it is on. Keep the private key out of git. To use one directly, for example in a background job:
+
+```rust
+let token = shopkit.tokens().app_only_token(&shop).await?; // cached, renewed before expiry
+let on_fallback = shopkit.tokens().is_app_only(&shop);
+```
+
+ShopKit signs with ES256 (P-256). Application-only tokens cover the GraphQL Admin API.
 
 ### Renewing dormant shops
 

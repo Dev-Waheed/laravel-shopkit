@@ -1,6 +1,6 @@
 //! Queries over installed shops and their charges, for jobs, commands and dashboards.
 
-use laravel::db::{self, col};
+use laravel::db::{self, col, values};
 use serde::Serialize;
 use shopkit_core::shop::ShopDomain;
 
@@ -52,6 +52,23 @@ pub async fn active_plan(shop: &ShopDomain) -> laravel::Result<Option<String>> {
 /// recorded automatically.
 pub async fn mark_installed(shop: &ShopDomain) -> laravel::Result<()> {
     crate::store::set_shop_status(shop, "installed").await.map(|_| ())
+}
+
+/// Gives a shop a fresh free trial on its next subscription (legacy billing). Normally a
+/// shop gets one trial, however often it reinstalls.
+pub async fn reset_trial(shop: &ShopDomain) -> laravel::Result<()> {
+    db::table("shopkit_shops")
+        .filter(col("domain").eq(shop.as_str()))
+        .update(values! { trial_started_at: None::<i64> })
+        .await?;
+    Ok(())
+}
+
+/// When the shop's free trial began (unix seconds), if it has had one.
+pub async fn trial_started_at(shop: &ShopDomain) -> laravel::Result<Option<i64>> {
+    let value: Option<Option<i64>> =
+        db::table("shopkit_shops").filter(col("domain").eq(shop.as_str())).value("trial_started_at").await?;
+    Ok(value.flatten())
 }
 
 /// Lets a shop use the app without a plan (or takes that away). Grandfathered shops pass

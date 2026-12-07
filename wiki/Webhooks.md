@@ -76,7 +76,7 @@ uri = "https://your-app.example/api/shopkit/webhooks"
 })
 ```
 
-Shopify sends `shop/redact` 48 hours after an uninstall, and `customers/redact` can arrive days after the request. You have 30 days to act on each.
+Shopify sends `shop/redact` 48 hours after an uninstall, and `customers/redact` 5 days after the merchant's erasure request (since November 2026; it was 10). You have 30 days to act on each.
 
 ## Registering topics per shop
 

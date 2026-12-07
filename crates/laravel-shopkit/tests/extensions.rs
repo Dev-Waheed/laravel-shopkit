@@ -301,6 +301,11 @@ async fn usage_charges_upgrades_and_billing_on_install() {
     assert_eq!(vars["id"], "gid://shopify/AppSubscriptionLineItem/2");
     assert_eq!(vars["price"]["amount"], "0.30");
 
+    // The same charge from the query string, as some frontends send it.
+    app.post("/api/shopkit/billing/usage?description=2%20orders&amount=0.20").token(&token).await.assert_created();
+    assert_eq!(fake.last_variables().unwrap()["price"]["amount"], "0.20");
+    app.post("/api/shopkit/billing/usage?description=x").token(&token).await.assert_status(422);
+
     app.get("/api/shopkit/billing/subscribe?plan=Pro&replace=immediately").token(&token).await.assert_ok();
     assert_eq!(fake.last_variables().unwrap()["replacementBehavior"], "APPLY_IMMEDIATELY");
 

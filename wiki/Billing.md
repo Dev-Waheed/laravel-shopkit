@@ -37,7 +37,13 @@ The plan page is `https://admin.shopify.com/store/<store>/charges/<app handle>/p
 
 Plan checks ask Shopify each time (`currentAppInstallation.activeSubscriptions`), so they are always current. Only `ACTIVE` subscriptions count; `FROZEN`, `PENDING`, `CANCELLED`, `DECLINED` and `EXPIRED` do not.
 
-A `FROZEN` subscription means Shopify paused billing because the store itself is frozen (usually an unpaid Shopify bill). The merchant already has a plan, so ShopKit does not send them to pick one again: `PlanResponse::Json` and `Subscribed` answer `402` with `{ "status": "frozen" }` and no plan URL, and `PlanResponse::Page` shows a short message. The subscription becomes `ACTIVE` again when the store is unfrozen. `check_plan` returns `PlanCheck::Frozen` for it. Test subscriptions are refused unless `SHOPKIT_BILLING_ALLOW_TEST=true`, so a free test charge can never unlock a production app.
+A `FROZEN` subscription means Shopify paused billing because the store itself is frozen (usually an unpaid Shopify bill). The merchant already has a plan, so ShopKit does not send them to pick one again: `PlanResponse::Json` and `Subscribed` answer `402` with `{ "status": "frozen" }` and no plan URL, and `PlanResponse::Page` shows a short message. The subscription becomes `ACTIVE` again when the store is unfrozen. `check_plan` returns `PlanCheck::Frozen` for it.
+
+### Test charges
+
+On a paying store, a test subscription does not unlock the app unless `SHOPKIT_BILLING_ALLOW_TEST=true`, so a free test charge can never stand in for a real one.
+
+Shopify makes **every** charge a test charge on stores that cannot pay: partner development stores, staff stores (Shopify's app reviewers use these), Plus sandboxes and affiliate stores. ShopKit checks the store's plan and accepts the test subscription there, so the App Store review and your own dev stores work without any setting. The legacy billing return records the charge's real `test` flag.
 
 ## Free access
 
@@ -117,6 +123,10 @@ const PARTNERS: &[&str] = &["agency-store.myshopify.com", "early-bird.myshopify.
 
 `Discount::percent(20)` is 20% off (ShopKit sends Shopify the fraction `0.2`). Without `for_intervals` the discount lasts as long as the subscription. A discount starts when the merchant approves the charge, and Shopify ends any trial at that point. One-time charges cannot be discounted.
 
+### One free trial per shop
+
+A trial starts when the merchant approves a plan with trial days, and ShopKit remembers it across uninstalls. Reinstalling later only offers the days that are left; the day the trial started counts as used, so installing and uninstalling on the same day does not give a new trial each time. Give a shop a fresh trial with `shopkit::shops::reset_trial(&shop)`, or turn this off with `SHOPKIT_BILLING_TRIAL_ONCE=false`.
+
 ### Upgrades and downgrades
 
 Add `replace` to the subscribe call to choose when a new plan replaces the current one:
@@ -142,6 +152,8 @@ await api("/api/shopkit/billing/usage", {
   body: JSON.stringify({ description: "42 orders synced", amount: "0.42", idempotency_key: "sync-2026-12-03" }),
 });
 ```
+
+Some frontends send a plain POST with `?description=..&amount=..` instead of JSON; the route reads both (the JSON body wins).
 
 The route finds the usage line item of the shop's active subscription and answers `201` with the usage record's ID, or `409` when the shop has no usage-based plan. Pass an idempotency key so retries never charge twice. From jobs, call `legacy::usage_line_item` and `legacy::record_usage` directly.
 

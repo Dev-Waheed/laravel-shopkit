@@ -1,7 +1,7 @@
 //! What happens when a shop gets its first token.
 
 use shopkit_core::shop::ShopDomain;
-use shopkit_core::webhooks::{register_script_tags, register_subscriptions};
+use shopkit_core::webhooks::register_subscriptions;
 
 use crate::service::{InstallEvent, ShopKit};
 use crate::store::set_shop_status;
@@ -24,17 +24,6 @@ pub(crate) async fn after_install(shopkit: &ShopKit, shop: &ShopDomain) {
                 }
             }
             Err(error) => tracing::error!(%error, %shop, "could not register webhooks"),
-        }
-    }
-    if !shopkit.hooks.script_tags.is_empty() {
-        let admin = shopkit.admin_for_installed(shop);
-        match register_script_tags(&admin, &shopkit.hooks.script_tags).await {
-            Ok(failed) => {
-                for (src, message) in failed {
-                    tracing::error!(%shop, %src, %message, "could not add a script tag");
-                }
-            }
-            Err(error) => tracing::error!(%error, %shop, "could not add script tags"),
         }
     }
     if let Some(settings) = &shopkit.hooks.web_pixel {

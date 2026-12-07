@@ -1,4 +1,4 @@
-//! Tests for custom-app mode, login page and hooks, free access, script tags and the
+//! Tests for custom-app mode, login page and hooks, free access and the
 //! token commands.
 
 #![allow(clippy::unwrap_used, missing_docs)]
@@ -36,7 +36,7 @@ fn api(body: &Value, dev_store: bool) -> Value {
     } else if query.contains("currentAppInstallation") {
         json!({ "currentAppInstallation": { "activeSubscriptions": [] } })
     } else if query.contains("scriptTagCreate") {
-        json!({ "scriptTagCreate": { "scriptTag": { "id": "gid://shopify/ScriptTag/1" }, "userErrors": [] } })
+        panic!("ShopKit must not create script tags (Shopify refuses them since October 1, 2026)");
     } else {
         json!({})
     }
@@ -63,7 +63,6 @@ fn configure(fake: &FakeShopify, extra: &[(&str, &str)]) -> ApplicationBuilder {
         .with_providers(|providers| {
             providers.add(
                 ShopKitServiceProvider::new()
-                    .register_script_tags(["https://cdn.example/widget.js"])
                     .on_login(async |event| {
                         LOGINS.lock().unwrap().push(event.shop.to_string());
                         Ok(())
@@ -98,7 +97,7 @@ async fn opening_the_app_with_no_shop_shows_the_install_page() {
 }
 
 #[laravel::test]
-async fn login_hook_runs_and_script_tags_are_added_on_install() {
+async fn login_hook_runs_on_install() {
     const SHOP: &str = "login.myshopify.com";
     let fake = FakeShopify::start().await;
     fake.respond_with(|_, body| api(body, false));
@@ -106,8 +105,6 @@ async fn login_hook_runs_and_script_tags_are_added_on_install() {
     let token = app.scope(async || mint_session_token(SHOP, "1", now(), 60)).await;
     app.get(format!("/?embedded=1&shop={SHOP}&id_token={token}")).await.assert_ok();
     assert!(LOGINS.lock().unwrap().iter().any(|s| s == SHOP));
-    let vars = fake.last_variables().unwrap();
-    assert_eq!(vars["input"]["src"], "https://cdn.example/widget.js");
 }
 
 #[laravel::test]

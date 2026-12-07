@@ -444,3 +444,108 @@ async fn refused_webhook_subscriptions_are_reported_as_failed() {
     assert!(failed[0].1.contains("Access denied"));
     assert!(failed[1].1.contains("no subscription"));
 }
+
+async fn harness_with_app_key() -> (Harness, shopkit_core::app_only::AppKey) {
+    let fake = FakeShopify::start().await;
+    let key = shopkit_core::app_only::AppKey::generate("shopkit-test").unwrap();
+    fake.register_app_key(&key.public_jwk());
+    let mut config = fake.app_config();
+    config.app_key = Some(Arc::new(key.clone()));
+    let clock = ManualClock::new(NOW);
+    let manager = TokenManager::new(
+        Arc::new(config),
+        Arc::new(MemoryTokenStore::new()),
+        TokenClient::default(),
+        Arc::new(clock.clone()),
+    );
+    (Harness { fake, clock, manager }, key)
+}
+
+#[tokio::test]
+async fn dead_refresh_token_falls_back_to_application_only_tokens() {
+    let (h, _key) = harness_with_app_key().await;
+    let shop = ShopDomain::parse(SHOP).unwrap();
+    h.install(SHOP).await;
+    // The access token runs out and the refresh token is gone (expired, lost, revoked).
+    h.fake.revoke_refresh_token(SHOP);
+    h.clock.advance(2 * 3600);
+
+    h.admin(SHOP).graphql("{ shop { id } }").send().await.unwrap();
+    assert!(h.manager.is_app_only(&shop));
+    assert_eq!(h.fake.app_only_issued(), 1);
+    h.admin(SHOP).graphql("{ shop { id } }").send().await.unwrap();
+    assert_eq!(h.fake.app_only_issued(), 1, "the token is cached until it nears expiry");
+
+    // An hour later a new one is signed; the old one is not needed for that.
+    h.clock.advance(3600);
+    h.admin(SHOP).graphql("{ shop { id } }").send().await.unwrap();
+    assert_eq!(h.fake.app_only_issued(), 2);
+
+    // The merchant opens the app: a real offline token replaces the fallback.
+    let token = mint_session_token(SHOP, "42", h.clock.now(), 60);
+    let claims = h.manager.config().session_token_verifier().verify(&token, h.clock.now()).unwrap();
+    let installed = h.manager.ensure_installed(&claims, &token).await.unwrap();
+    assert!(installed.token.refresh_token.is_some());
+    assert!(!h.manager.is_app_only(&shop));
+
+    // Uninstalled shops never get one.
+    h.manager.forget(&shop).await.unwrap();
+    assert!(matches!(h.manager.fresh_offline(&shop).await, Err(TokenError::NotInstalled(_))));
+}
+
+#[tokio::test]
+async fn revoked_legacy_token_falls_back_to_application_only_tokens() {
+    let (h, _key) = harness_with_app_key().await;
+    let shop = ShopDomain::parse(SHOP).unwrap();
+    let legacy = h.fake.seed_legacy_token(SHOP);
+    let token = shopkit_core::OfflineToken {
+        access_token: shopkit_core::Secret::new(legacy),
+        access_expires_at: None,
+        refresh_token: None,
+        refresh_expires_at: None,
+        scopes: "read_products".into(),
+        version: 0,
+    };
+    h.manager.store().save_offline(&shop, &token, None).await.unwrap();
+    // Shopify moved on (a migration whose result was lost): the stored legacy token is
+    // revoked and cannot be exchanged any more.
+    h.fake.seed_legacy_token(SHOP);
+    h.admin(SHOP).graphql("{ shop { id } }").send().await.unwrap();
+    assert!(h.manager.is_app_only(&shop));
+}
+
+#[tokio::test]
+async fn without_an_app_key_a_dead_refresh_token_needs_the_merchant() {
+    let h = harness().await;
+    let shop = ShopDomain::parse(SHOP).unwrap();
+    h.install(SHOP).await;
+    h.fake.revoke_refresh_token(SHOP);
+    h.clock.advance(2 * 3600);
+    assert!(matches!(h.manager.fresh_offline(&shop).await, Err(TokenError::ReauthorizationRequired(_))));
+}
+
+#[tokio::test]
+async fn remove_script_tags_deletes_every_page() {
+    use std::sync::Mutex;
+    let h = harness().await;
+    h.install(SHOP).await;
+    let deleted: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen = deleted.clone();
+    h.fake.respond_with(move |_, body| {
+        let query = body["query"].as_str().unwrap_or_default();
+        if query.contains("scriptTagDelete") {
+            let id = body["variables"]["id"].as_str().unwrap_or_default().to_owned();
+            seen.lock().unwrap().push(id.clone());
+            json!({ "scriptTagDelete": { "deletedScriptTagId": id, "userErrors": [] } })
+        } else if body["variables"]["after"].is_null() {
+            json!({ "scriptTags": { "nodes": [{ "id": "gid://shopify/ScriptTag/1" }, { "id": "gid://shopify/ScriptTag/2" }],
+                "pageInfo": { "hasNextPage": true, "endCursor": "c1" } } })
+        } else {
+            json!({ "scriptTags": { "nodes": [{ "id": "gid://shopify/ScriptTag/3" }],
+                "pageInfo": { "hasNextPage": false, "endCursor": null } } })
+        }
+    });
+    let removed = shopkit_core::webhooks::remove_script_tags(&h.admin(SHOP)).await.unwrap();
+    assert_eq!(removed, 3);
+    assert_eq!(deleted.lock().unwrap().len(), 3);
+}

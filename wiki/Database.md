@@ -9,6 +9,7 @@
 | `domain` | string, unique | `my-store.myshopify.com` |
 | `status` | string | `installed`, `uninstalled` or `redacted` (`new` for a moment while the first row is written) |
 | `grandfathered` | boolean | Passes plan checks without a plan |
+| `trial_started_at` | bigint, nullable | When the shop's first free trial began (legacy billing) |
 | `installed_at`, `uninstalled_at`, `redacted_at` | bigint, nullable | Unix seconds |
 | `created_at`, `updated_at` | timestamps | |
 

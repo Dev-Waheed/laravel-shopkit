@@ -34,14 +34,13 @@ use shopkit::VerifiedShop;
 
 // Your embedded frontend calls fetch("/api/products").
 // By the time this runs, ShopKit has verified the session token, found the shop
-// and made sure its access token is fresh.
+// and made sure its access token is fresh. A Shopify error becomes a 502.
 pub async fn products(shop: VerifiedShop) -> laravel::Result<Json<serde_json::Value>> {
     let res = shop
         .admin()
         .graphql("{ products(first: 10) { nodes { title } } }")
         .send()
-        .await
-        .map_err(|e| laravel::abort_with(502, e.to_string()))?;
+        .await?;
     Ok(Json(res.data))
 }
 ```
@@ -61,7 +60,7 @@ pub async fn products(shop: VerifiedShop) -> laravel::Result<Json<serde_json::Va
     <td width="33%" valign="top">
       <picture><source media="(prefers-color-scheme: dark)" srcset="assets/icons/tokens-dark.png"><img src="assets/icons/tokens-light.png" width="56" alt=""></picture>
       <h3>Expiring tokens</h3>
-      Offline tokens that refresh themselves, one refresh per shop across servers, plus automatic migration of legacy tokens.
+      Offline tokens that refresh themselves, legacy‑token migration with recovery, and an app‑only fallback so no shop gets stuck.
       <br><br><a href="docs/tokens.md">Tokens →</a>
     </td>
     <td width="33%" valign="top">
@@ -75,7 +74,7 @@ pub async fn products(shop: VerifiedShop) -> laravel::Result<Json<serde_json::Va
     <td width="33%" valign="top">
       <picture><source media="(prefers-color-scheme: dark)" srcset="assets/icons/billing-dark.png"><img src="assets/icons/billing-light.png" width="56" alt=""></picture>
       <h3>Billing</h3>
-      Plan gates for Shopify App Pricing, free and grandfathered shops, and the full legacy Billing API.
+      Plan gates for Shopify App Pricing that pass App Store review, discounts, one trial per shop, and the full legacy Billing API.
       <br><br><a href="docs/billing.md">Billing →</a>
     </td>
     <td width="33%" valign="top">
@@ -99,17 +98,17 @@ pub async fn products(shop: VerifiedShop) -> laravel::Result<Json<serde_json::Va
 
 **Authentication.** Session tokens for embedded apps (`EmbeddedPage`, `VerifiedShop`) · token exchange on first load · bounce page and App Bridge retry header · install routes for non-embedded apps with a signed state cookie · online (per-user) tokens · single-store custom apps (`SingleStore`) · several custom apps on one codebase (`SHOPKIT_SHOP_APPS`).
 
-**Tokens.** Expiring offline tokens for every install · single-flight refresh with compare-and-swap across servers · fail-open migration of legacy tokens · `shopkit:migrate-tokens` (with a seven-day recovery copy), `shopkit:refresh-tokens` and a daily renewal schedule · encrypted at rest.
+**Tokens.** Expiring offline tokens for every install · single-flight refresh with compare-and-swap across servers · fail-open migration of legacy tokens · `shopkit:migrate-tokens` (with a seven-day recovery copy, `shopkit:recover-token`), `shopkit:refresh-tokens` and a daily renewal schedule · application-only tokens as a fallback when a refresh token is lost (`shopkit:app-key`) · secret rotation (`SHOPIFY_API_SECRET_PREVIOUS`) · encrypted at rest.
 
 **Admin API.** GraphQL with cost-based throttling, retries and bulk operations · REST (legacy) with rate limits, pagination and resource helpers.
 
-**Webhooks.** Raw-body HMAC · dedupe by webhook ID · fast `200` · handlers in queued jobs · built-in uninstall, redact, subscription and scope handling · per-shop registration on install.
+**Webhooks.** Raw-body HMAC · dedupe by webhook ID, with retries of failed deliveries let through · fast `200` · handlers in queued jobs · uninstall handled once even when Shopify sends it twice, and never after a reinstall · redact, subscription and scope handling · per-shop registration that reports refused topics.
 
-**Billing.** `Subscribed` and `require_plan` gates · free access for dev or staff stores · grandfathered shops · legacy recurring, annual, one-time, trials, usage, upgrades and charge on install · a return route that trusts only a signed state and Shopify's record.
+**Billing.** `Subscribed` and `require_plan` gates · Shopify-forced test charges accepted on dev and staff (review) stores · frozen subscriptions not sent to pick a plan again · free access for dev or staff stores · grandfathered shops · legacy recurring, annual, one-time, trials (one per shop), discounts for chosen shops, usage, upgrades and charge on install · a return route that trusts only a signed state and Shopify's record.
 
 **Extensions.** `ExtensionRequest` for admin, checkout, customer account and POS UI extensions, with CORS · theme app extension embed status, editor deep links and app metafields · web pixels on install · Flow actions and triggers · Functions helpers.
 
-**Also.** App proxy verification (`AppProxy`) · `shopkit:doctor` · hooks for every lifecycle event · `shopkit-testing` with `FakeShopify`.
+**Also.** App proxy verification (`AppProxy`) · `shopkit:doctor` (with the `[network_access]` block Shopify now asks for) · `shopkit:remove-script-tags` · hooks for every lifecycle event · `shopkit-testing` with `FakeShopify`.
 
 </details>
 
@@ -124,16 +123,35 @@ cargo add laravel-shopkit
 **2.** Register the provider in `src/app.rs`.
 
 ```rust
+use shopkit::ShopKitServiceProvider;
+
 Application::configure().with_providers(|providers| {
     providers.add(
         ShopKitServiceProvider::new()
-            .on_install(async |event| Ok(()))
-            .on_webhook("orders/create", async |event| Ok(())),
+            .on_install(async |event| Ok(()))                   // a shop installed
+            .on_webhook("orders/create", async |event| Ok(())), // queued
     );
 })
 ```
 
-**3.** Add your app's keys to `.env`.
+**3.** Add two routes: the page the admin opens, and an API your page calls.
+
+```rust
+use shopkit::{EmbeddedPage, VerifiedShop};
+
+// routes/web.rs: route.get("/", home);
+pub async fn home(page: EmbeddedPage) -> Html<String> {
+    // A real page loads App Bridge: see docs/frontend.md
+    Html(format!("Hello {}", page.shop.shop()))
+}
+
+// routes/api.rs: route.get("/shop", shop_name);  (GET /api/shop)
+pub async fn shop_name(shop: VerifiedShop) -> laravel::Result<Json<serde_json::Value>> {
+    Ok(Json(shop.admin().graphql("{ shop { name } }").send().await?.data))
+}
+```
+
+**4.** Add your app's keys to `.env`.
 
 ```dotenv
 SHOPIFY_API_KEY=your-client-id
@@ -141,18 +159,25 @@ SHOPIFY_API_SECRET=your-client-secret
 SHOPIFY_APP_URL=https://your-app.example
 ```
 
-**4.** Migrate, check your setup, and run.
+**5.** Migrate, check your setup, and run.
 
 ```shell
 cargo run -- migrate
-cargo run -- shopkit:doctor
+cargo run -- shopkit:doctor     # checks settings, prints the shopify.app.toml blocks
 shopify app dev
 ```
 
-That's it. Protect API routes with `VerifiedShop` and serve your page from a route that takes `EmbeddedPage`. The [installation guide](docs/installation.md) walks through every step, and [Recipes](docs/recipes.md) has copy‑paste answers for common tasks.
+That's it: no auth code, no token table, no webhook signature checks to write. The [installation guide](docs/installation.md) walks through every step, and [Recipes](docs/recipes.md) has copy‑paste answers for common tasks.
 
-> [!TIP]
-> **Ready for Shopify's expiring‑token rules.** Every new install gets an expiring offline token. Older tokens move over on first use, or all at once with `shopkit:migrate-tokens`.
+### Ready for Shopify's 2026–2027 deadlines
+
+| Shopify change | What ShopKit does |
+| :-- | :-- |
+| Expiring offline tokens required for public apps (January 1, 2027) | Every install gets one; old tokens move over on first use or with `shopkit:migrate-tokens`, with a seven‑day recovery copy |
+| Application-only access tokens (October 2026) | `shopkit:app-key` once, and a shop whose refresh token is lost keeps working |
+| Script tags can't be created (October 1, 2026) and stop running (March 1, 2027) | ShopKit no longer creates them; `shopkit:remove-script-tags` cleans up |
+| `[network_access]` declarations and IP allowlists | `shopkit:doctor` prints the block; the [deployment checklist](docs/deployment.md) covers the rest |
+| GraphQL‑only billing for Built for Shopify | Billing has always been GraphQL; test charges on review stores pass |
 
 ## 🧩 How it fits together
 
@@ -201,6 +226,8 @@ More: [Tokens](docs/tokens.md) · [App proxy](docs/app-proxy.md) · [Hooks](docs
 | After-authenticate jobs | `on_install`, `on_login` |
 | Billable middleware, plans | `Subscribed`, `require_plan`, `BillingPlan` |
 | Expiring-token commands | `shopkit:migrate-tokens`, `shopkit:recover-token`, `shopkit:refresh-tokens` |
+| Application-only offline access | `shopkit:app-key`, then automatic |
+| `SHOPIFY_API_SECRET_OLD` during a rotation | `SHOPIFY_API_SECRET_PREVIOUS` |
 
 The full map is in [Migrating from laravel-shopify](docs/migrating-from-laravel-shopify.md).
 

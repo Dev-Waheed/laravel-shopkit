@@ -287,7 +287,11 @@ pub mod routes {
                     amount: plan.amount.clone(),
                     currency: plan.currency.clone(),
                     interval,
-                    trial_days: plan.trial_days,
+                    trial_days: if shopkit.settings().billing_trial_once {
+                        crate::store::remaining_trial_days(shop.shop(), plan.trial_days).await
+                    } else {
+                        plan.trial_days
+                    },
                     usage: plan.usage.clone(),
                     discount: shopkit
                         .hooks
@@ -352,7 +356,37 @@ pub mod routes {
 
     /// `POST /api/<prefix>/billing/usage` with `{ "description", "amount" }`: records a
     /// usage charge on the shop's active subscription.
-    pub async fn usage(shop: VerifiedShop, laravel::axum::Json(charge): laravel::axum::Json<UsageCharge>) -> Response {
+    pub async fn usage(shop: VerifiedShop, RawQuery(query): RawQuery, body: laravel::axum::body::Bytes) -> Response {
+        // The JSON body wins; query parameters fill in (some frontends send a plain
+        // `?description=..&amount=..` POST).
+        let mut fields = serde_json::Map::new();
+        if let Some(query) = query.as_deref() {
+            for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+                fields.insert(key.into_owned(), serde_json::Value::String(value.into_owned()));
+            }
+        }
+        if !body.is_empty() {
+            match serde_json::from_slice::<serde_json::Value>(&body) {
+                Ok(serde_json::Value::Object(map)) => fields.extend(map),
+                _ => {
+                    return (
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        laravel::axum::Json(json!({ "message": "Body must be a JSON object" })),
+                    )
+                        .into_response();
+                }
+            }
+        }
+        let charge: UsageCharge = match serde_json::from_value(serde_json::Value::Object(fields)) {
+            Ok(charge) => charge,
+            Err(error) => {
+                return (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    laravel::axum::Json(json!({ "message": error.to_string() })),
+                )
+                    .into_response();
+            }
+        };
         let line_item = match legacy::usage_line_item(shop.admin()).await {
             Ok(Some(id)) => id,
             Ok(None) => {
@@ -393,9 +427,16 @@ pub mod routes {
             return (StatusCode::FORBIDDEN, "Unknown plan").into_response();
         };
         let admin = shopkit.admin_for_installed(&shop);
+        let mut test = shopkit.settings().billing_test;
         let (kind, verified_id) = if plan.interval.is_some() {
             match legacy::verify_return(&admin, &charge_id, &plan.name).await {
-                Ok(Some(subscription)) => ("recurring", Some(subscription.id)),
+                Ok(Some(subscription)) => {
+                    // Shopify may have made it a test charge (development, staff and
+                    // review stores); record what Shopify says, not what we asked for.
+                    test = subscription.test;
+                    crate::store::start_trial(&shop, subscription.trial_days.unwrap_or(0)).await;
+                    ("recurring", Some(subscription.id))
+                }
                 Ok(None) => ("recurring", None),
                 Err(error) => {
                     tracing::error!(%error, %shop, "could not verify a charge");
@@ -424,8 +465,7 @@ pub mod routes {
             let target = if declined.is_empty() { admin_url } else { declined.to_owned() };
             return (StatusCode::FOUND, [(header::LOCATION, target)]).into_response();
         };
-        if let Err(error) = upsert_charge(&shop, &id, kind, &plan.name, "ACTIVE", shopkit.settings().billing_test).await
-        {
+        if let Err(error) = upsert_charge(&shop, &id, kind, &plan.name, "ACTIVE", test).await {
             tracing::error!(%error, %shop, "could not record a charge");
         }
         shopkit

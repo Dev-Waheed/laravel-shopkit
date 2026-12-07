@@ -213,6 +213,8 @@ struct ShopState {
     /// The legacy token this shop was migrated from and what Shopify answered, replayed
     /// for a retry with the same legacy token (Shopify honours that for seven days).
     migrated_from: Option<(String, Value)>,
+    /// Application-only tokens issued for this shop. They work alongside the offline token.
+    app_only_tokens: Vec<String>,
 }
 
 struct Inner {
@@ -226,6 +228,9 @@ struct Inner {
     rest_responder: Mutex<RestResponder>,
     rest_calls: Mutex<Vec<RestCall>>,
     last_variables: Mutex<Option<Value>>,
+    app_keys: Mutex<HashMap<String, p256::ecdsa::VerifyingKey>>,
+    used_jti: Mutex<std::collections::HashSet<String>>,
+    app_only_issued: AtomicUsize,
 }
 
 /// A fake Shopify for tests. Every shop is served from one base URL; ShopKit sends
@@ -246,6 +251,9 @@ impl FakeShopify {
     /// Starts the server on a random local port.
     pub async fn start() -> Self {
         let inner = Arc::new(Inner {
+            app_keys: Mutex::default(),
+            used_jti: Mutex::default(),
+            app_only_issued: AtomicUsize::new(0),
             shops: Mutex::default(),
             exchanges: AtomicUsize::new(0),
             refreshes: AtomicUsize::new(0),
@@ -305,6 +313,32 @@ impl FakeShopify {
     /// Makes the next `n` GraphQL requests fail with `THROTTLED`.
     pub fn throttle_next(&self, n: usize) {
         self.inner.throttle_next.store(n, Ordering::SeqCst);
+    }
+
+    /// Registers an app public key (a JWK, as `AppKey::public_jwk` returns), as you would
+    /// in the Dev Dashboard, so application-only token requests signed with it succeed.
+    pub fn register_app_key(&self, jwk: &Value) {
+        use base64::Engine;
+        let decode = |field: &str| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(jwk[field].as_str().unwrap_or_default()).unwrap()
+        };
+        let mut sec1 = vec![4u8];
+        sec1.extend(decode("x"));
+        sec1.extend(decode("y"));
+        let key = p256::ecdsa::VerifyingKey::from_sec1_bytes(&sec1).unwrap();
+        self.inner.app_keys.lock().unwrap().insert(jwk["kid"].as_str().unwrap_or_default().to_owned(), key);
+    }
+
+    /// How many application-only tokens were issued.
+    pub fn app_only_issued(&self) -> usize {
+        self.inner.app_only_issued.load(Ordering::SeqCst)
+    }
+
+    /// Makes the shop's refresh token unusable, as when it expired or was lost.
+    pub fn revoke_refresh_token(&self, shop: &str) {
+        if let Some(state) = self.inner.shops.lock().unwrap().get_mut(shop) {
+            state.refresh_token = None;
+        }
     }
 
     /// Makes the shop's current access token invalid, so the next GraphQL call gets 401.
@@ -373,12 +407,62 @@ fn issue(inner: &Inner, shop: &str, expiring: bool) -> Value {
     }
 }
 
+/// `grant_type=client_credentials` with a signed client assertion.
+fn app_only_grant(inner: &Inner, shop: &str, form: &HashMap<String, String>) -> Response {
+    use base64::Engine;
+    use p256::ecdsa::signature::Verifier;
+    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    if form.contains_key("client_secret")
+        || form.get("client_assertion_type").map(String::as_str)
+            != Some("urn:ietf:params:oauth:client-assertion-type:jwt-bearer")
+    {
+        return error(StatusCode::BAD_REQUEST, "invalid_request");
+    }
+    let assertion = form.get("client_assertion").cloned().unwrap_or_default();
+    let parts: Vec<&str> = assertion.split('.').collect();
+    let (Some(header), Some(claims), Some(signature)) = (parts.first(), parts.get(1), parts.get(2)) else {
+        return error(StatusCode::BAD_REQUEST, "invalid_client");
+    };
+    let header: Value = b64.decode(header).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let claims: Value = b64.decode(claims).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let key = inner.app_keys.lock().unwrap().get(header["kid"].as_str().unwrap_or_default()).cloned();
+    let signature = b64.decode(signature).ok().and_then(|b| p256::ecdsa::Signature::from_slice(&b).ok());
+    let verified = match (key, signature) {
+        (Some(key), Some(signature)) => key.verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &signature).is_ok(),
+        _ => false,
+    };
+    let client_id = form.get("client_id").cloned().unwrap_or_default();
+    if !verified
+        || header["alg"] != "ES256"
+        || claims["iss"] != client_id.as_str()
+        || claims["sub"] != client_id.as_str()
+        || claims["aud"] != format!("https://{shop}/admin/oauth/access_token").as_str()
+        || claims["exp"].as_i64().unwrap_or(0) - claims["iat"].as_i64().unwrap_or(0) > 300
+    {
+        return error(StatusCode::UNAUTHORIZED, "invalid_client");
+    }
+    let jti = claims["jti"].as_str().unwrap_or_default().to_owned();
+    if jti.is_empty() || !inner.used_jti.lock().unwrap().insert(jti) {
+        return error(StatusCode::BAD_REQUEST, "invalid_grant");
+    }
+    let mut shops = inner.shops.lock().unwrap();
+    let Some(state) = shops.get_mut(shop) else { return error(StatusCode::BAD_REQUEST, "invalid_grant") };
+    let n = inner.app_only_issued.fetch_add(1, Ordering::SeqCst) + 1;
+    let token = format!("shpat_apponly_{}_{n}", shop.split('.').next().unwrap_or("x"));
+    state.app_only_tokens.push(token.clone());
+    axum::Json(json!({ "access_token": token, "scope": "read_products,write_products", "expires_in": 3599 }))
+        .into_response()
+}
+
 async fn token_endpoint(
     State(inner): State<Arc<Inner>>,
     headers: HeaderMap,
     Form(form): Form<HashMap<String, String>>,
 ) -> Response {
     let shop = headers.get("x-shopkit-shop").and_then(|v| v.to_str().ok()).unwrap_or_default().to_owned();
+    if form.get("grant_type").map(String::as_str) == Some("client_credentials") {
+        return app_only_grant(&inner, &shop, &form);
+    }
     let credentials = (form.get("client_id").map(String::as_str), form.get("client_secret").map(String::as_str));
     if credentials != (Some(CLIENT_ID), Some(CLIENT_SECRET))
         && credentials != (Some(SECOND_CLIENT_ID), Some(SECOND_CLIENT_SECRET))
@@ -463,7 +547,9 @@ async fn graphql_endpoint(
     let token = headers.get("x-shopify-access-token").and_then(|v| v.to_str().ok()).unwrap_or_default();
     let authorized = {
         let shops = inner.shops.lock().unwrap();
-        shops.get(&shop).is_some_and(|s| s.access_valid && s.access_token.as_deref() == Some(token))
+        shops.get(&shop).is_some_and(|s| {
+            (s.access_valid && s.access_token.as_deref() == Some(token)) || s.app_only_tokens.iter().any(|t| t == token)
+        })
     };
     if !authorized {
         return (StatusCode::UNAUTHORIZED, "[API] Invalid API key or access token").into_response();
@@ -517,7 +603,9 @@ async fn rest_endpoint(
     let token = headers.get("x-shopify-access-token").and_then(|v| v.to_str().ok()).unwrap_or_default();
     let authorized = {
         let shops = inner.shops.lock().unwrap();
-        shops.get(&shop).is_some_and(|s| s.access_valid && s.access_token.as_deref() == Some(token))
+        shops.get(&shop).is_some_and(|s| {
+            (s.access_valid && s.access_token.as_deref() == Some(token)) || s.app_only_tokens.iter().any(|t| t == token)
+        })
     };
     if !authorized {
         return (StatusCode::UNAUTHORIZED, axum::Json(json!({ "errors": "[API] Invalid API key or access token" })))
