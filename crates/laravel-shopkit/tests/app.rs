@@ -11,6 +11,7 @@ use laravel::prelude::*;
 use laravel::testing::prelude::*;
 use serde_json::{Value, json};
 use shopkit::{AppProxy, EmbeddedPage, ShopKitServiceProvider, VerifiedShop};
+use shopkit_testing::laravel::{ShopKitRequest, send_webhook};
 use shopkit_testing::{CLIENT_ID, CLIENT_SECRET, FakeShopify, mint_session_token, signed_proxy_query, signed_webhook};
 
 const SHOP: &str = "cool.myshopify.com";
@@ -240,15 +241,9 @@ async fn t8_t9_webhooks_are_verified_deduplicated_and_queued() {
 async fn app_uninstalled_forgets_tokens_and_reinstall_works() {
     let fake = FakeShopify::start().await;
     let app = configure(&fake).create();
-    let token = app.scope(async || mint_session_token(SHOP, "42", now(), 60)).await;
-    app.get("/api/products").token(&token).await.assert_ok();
+    app.get("/api/products").acting_as_shop(SHOP).await.assert_ok();
 
-    let (headers, body) = signed_webhook("app/uninstalled", SHOP, "wh-uninstall", &json!({ "id": 1 }));
-    let mut request = app.post("/api/shopkit/webhooks").body(body);
-    for (name, value) in headers {
-        request = request.header(&name, value);
-    }
-    request.await.assert_ok();
+    send_webhook(&app, "app/uninstalled", SHOP, "wh-uninstall", &json!({ "id": 1 })).await.assert_ok();
 
     let tokens = app
         .scope(async || db::table("shopkit_offline_tokens").filter(col("shop_domain").eq(SHOP)).count().await.unwrap())
@@ -260,7 +255,7 @@ async fn app_uninstalled_forgets_tokens_and_reinstall_works() {
     assert_eq!(status.as_deref(), Some("uninstalled"));
 
     // Reinstall: the next load exchanges again.
-    app.get("/api/products").token(&token).await.assert_ok();
+    app.get("/api/products").acting_as_shop(SHOP).await.assert_ok();
     assert_eq!(fake.exchanges(), 2);
 }
 

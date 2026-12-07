@@ -40,7 +40,7 @@ features = ["sqlite", "legacy-billing"]
 
 [dev-dependencies]
 laravel = { workspace = true, features = ["database-sqlite"] }
-shopkit-testing.workspace = true
+shopkit-testing = { workspace = true, features = ["laravel"] }
 tokio.workspace = true
 
 [lints]
