@@ -10,14 +10,14 @@ use shopkit_core::config::AppConfig;
 use shopkit_core::oauth::TokenClient;
 use shopkit_core::secret::Secret;
 use shopkit_core::shop::ShopDomain;
-use shopkit_core::tokens::StaticTokenStore;
+use shopkit_core::tokens::{MemoryTokenStore, StaticTokenStore};
 use shopkit_core::webhooks::ReceiptStore;
 use shopkit_core::{AdminClient, Throttle, TokenManager};
 use url::Url;
 
 use crate::clock::LaravelClock;
 use crate::config::ShopKitConfig;
-use crate::store::{DatabaseReceiptStore, DatabaseTokenStore};
+use crate::store::{CacheTokenStore, DatabaseReceiptStore, DatabaseTokenStore};
 
 type BoxFuture = Pin<Box<dyn Future<Output = laravel::Result<()>> + Send + 'static>>;
 
@@ -168,6 +168,9 @@ impl Hooks {
     }
 
     pub(crate) async fn run_plan_changed(&self, event: PlanEvent) {
+        // Every plan change (webhook or billing return) passes here, so cached plan checks
+        // for the shop end with it.
+        crate::billing::forget_cached_plan(&event.shop).await;
         for handler in &self.plan_changed {
             if let Err(error) = handler(event.clone()).await {
                 tracing::error!(%error, shop = %event.shop, "a plan change hook failed");
@@ -250,12 +253,19 @@ impl ShopKit {
         let single_store = (!settings.shop_domain.is_empty() && !settings.access_token.is_empty())
             .then(|| ShopDomain::normalize(&settings.shop_domain).ok())
             .flatten();
+        let persistent: Arc<dyn shopkit_core::TokenStore> = match settings.token_store.trim() {
+            "cache" => Arc::new(CacheTokenStore::new(Some(settings.token_cache_store.clone()))),
+            "" | "database" => Arc::new(DatabaseTokenStore),
+            other => {
+                tracing::error!(store = other, "unknown SHOPKIT_TOKEN_STORE; using the database");
+                Arc::new(DatabaseTokenStore)
+            }
+        };
         let store: Arc<dyn shopkit_core::TokenStore> = match &single_store {
             Some(shop) => Arc::new(
-                StaticTokenStore::new(Arc::new(DatabaseTokenStore))
-                    .with_token(shop.clone(), Secret::new(settings.access_token.clone())),
+                StaticTokenStore::new(persistent).with_token(shop.clone(), Secret::new(settings.access_token.clone())),
             ),
-            None => Arc::new(DatabaseTokenStore),
+            None => persistent,
         };
         let manager =
             TokenManager::new(Arc::new(config), store, TokenClient::new(http.clone()), Arc::new(LaravelClock));
@@ -290,6 +300,19 @@ impl ShopKit {
     /// or your own database; never a shop taken from request input.
     pub fn admin_for_installed(&self, shop: &ShopDomain) -> AdminClient {
         AdminClient::for_established_shop(shop.clone(), self.manager.clone(), self.http.clone(), self.throttle.clone())
+    }
+
+    /// A client that sends `token` (such as a staff member's online token) instead of
+    /// the shop's offline token. The token is used as given: it is never refreshed.
+    pub(crate) fn admin_with_token(&self, shop: &ShopDomain, token: Secret) -> AdminClient {
+        let store = StaticTokenStore::new(Arc::new(MemoryTokenStore::new())).with_token(shop.clone(), token);
+        let manager = TokenManager::new(
+            Arc::new(self.app_config().clone()),
+            Arc::new(store),
+            TokenClient::new(self.http.clone()),
+            Arc::new(LaravelClock),
+        );
+        AdminClient::for_established_shop(shop.clone(), manager, self.http.clone(), self.throttle.clone())
     }
 
     /// The configured store of a custom (single-store) app, when `SHOPIFY_SHOP_DOMAIN` and

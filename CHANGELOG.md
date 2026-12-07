@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Gap fixes
+
+- `shopkit::app_bridge_head(api_key)` and `EmbeddedPage::app_bridge_head()`: the `shopify-api-key` meta tag (HTML-escaped, the shop's own client ID) and the App Bridge script; `APP_BRIDGE_SCRIPT` and `POLARIS_SCRIPT` (`polaris-2.js`). The bounce page and the welcome page use them. The frontend guide shows the Inertia root view.
+- Install work leaves the request: the first request still exchanges the token and records the install, then queues `jobs::FinishInstall`, which runs `on_install`, per-shop webhook registration and the web pixel. If queueing fails, the work runs in the request.
+- Plan checks (`Subscribed`, `billing::require_plan`) remember a pass per shop in the Laravel cache for `SHOPKIT_PLAN_CACHE_TTL` seconds (default 60, `0` turns it off). Plan changes (`app_subscriptions/update`, billing returns) clear it; `billing::forget_cached_plan` clears it by hand.
+- `VerifiedShop::admin_online()`: an Admin API client that uses the staff member's online token.
+- `shopkit::liquid(body)`: an app proxy answer with `Content-Type: application/liquid`.
+- `store::CacheTokenStore` and `SHOPKIT_TOKEN_STORE=cache` (`SHOPKIT_TOKEN_CACHE_STORE` names the store): tokens in the Laravel cache, such as Redis, encrypted like the database store, with saves guarded by a cache lock.
+- Tests for the welcome page.
+
 ### Second parity pass (September to December 2026) and Shopify platform changes
 
 #### Added

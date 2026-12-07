@@ -28,28 +28,53 @@ Sources: https://shopify.dev/docs/api/app-bridge and https://shopify.dev/docs/ap
 
 ## Rendering it from Rust
 
+`page.app_bridge_head()` returns the meta tag (with the right client ID for the shop, HTML-escaped) and the App Bridge script. `shopkit::POLARIS_SCRIPT` is the `polaris-2.js` tag:
+
 ```rust
 use laravel::prelude::*;
-use shopkit::{EmbeddedPage, ShopDomain};
+use shopkit::EmbeddedPage;
 
-pub async fn app_home(page: EmbeddedPage) -> Html<String> {
-    Html(render_shell(page.shop.shop()))
-}
-
-fn render_shell(shop: &ShopDomain) -> String {
-    let api_key = std::env::var("SHOPIFY_API_KEY").unwrap_or_default();
-    format!(
+pub async fn app_home(page: EmbeddedPage) -> laravel::Result<Html<String>> {
+    let head = page.app_bridge_head().await?;
+    Ok(Html(format!(
         r#"<!DOCTYPE html><html><head><meta charset="utf-8">
-<meta name="shopify-api-key" content="{api_key}">
-<script src="https://cdn.shopify.com/shopifycloud/app-bridge.js"></script>
-<script src="https://cdn.shopify.com/shopifycloud/polaris-2.js"></script>
-</head><body><s-page heading="{shop}"><s-paragraph id="status">Loading…</s-paragraph></s-page>
-<script type="module" src="/app.js"></script></body></html>"#
-    )
+{head}
+{polaris}
+</head><body><s-page heading="Dashboard"><s-paragraph id="status">Loading…</s-paragraph></s-page>
+<script type="module" src="/app.js"></script></body></html>"#,
+        polaris = shopkit::POLARIS_SCRIPT,
+    )))
 }
 ```
 
-With Laravel Rust's Inertia stack, put the same three tags in your root template instead.
+Outside a handler with an `EmbeddedPage`, `shopkit::app_bridge_head(api_key)` builds the same tags from a client ID you pass. ShopKit's bounce page and the starter welcome page use it too.
+
+### Inertia and React
+
+With Laravel Rust's Inertia stack, put the tags first in the `<head>` of your root view (`resources/views/app.html`), before Vite's tags:
+
+```html
+<head>
+    <meta charset="utf-8">
+    <meta name="shopify-api-key" content="{{ shopify_api_key }}">
+    <script src="https://cdn.shopify.com/shopifycloud/app-bridge.js"></script>
+    <script src="https://cdn.shopify.com/shopifycloud/polaris-2.js"></script>
+    {{ vite_react_refresh() }}
+    {{ vite("resources/js/app.tsx", "resources/js/pages/" ~ page.component ~ ".tsx") }}
+    {{ inertia_head }}
+</head>
+```
+
+Pass the client ID from the handler that renders the page (the template escapes it):
+
+```rust
+pub async fn dashboard(page: EmbeddedPage, shopkit: Inject<ShopKit>) -> impl IntoResponse {
+    let api_key = shopkit.app_config().client_id_for(page.shop.shop()).to_owned();
+    inertia::render("Dashboard", ()).with_view_data("shopify_api_key", api_key)
+}
+```
+
+With one app per codebase you can instead share `shopify_api_key` with every view in `with_views` in `src/app.rs`.
 
 ## Calling your API
 

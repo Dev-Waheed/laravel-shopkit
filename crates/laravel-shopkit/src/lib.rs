@@ -45,6 +45,7 @@ use laravel::config::{Config, Env};
 use laravel::container::{Container, Registrar};
 use laravel::foundation::ServiceProvider;
 
+pub mod app_bridge;
 pub mod auth;
 pub mod billing;
 pub mod clock;
@@ -60,18 +61,20 @@ pub mod shops;
 pub mod store;
 pub mod welcome;
 
+pub use app_bridge::{APP_BRIDGE_SCRIPT, POLARIS_SCRIPT, app_bridge_head};
 #[cfg(feature = "legacy-billing")]
 pub use billing::BillingPlan;
 pub use billing::Subscribed;
 pub use config::ShopKitConfig;
 pub use extensions::{ExtensionRequest, FlowAction};
-pub use welcome::{welcome, welcome_page};
+pub use extract::liquid;
 pub use extract::{AppProxy, EmbeddedPage, SingleStore, VerifiedShop, top_level_redirect};
 pub use service::{InstallEvent, PlanEvent, ShopKit, WebhookEvent};
 pub use shopkit_core as core;
 #[cfg(feature = "legacy-billing")]
 pub use shopkit_core::billing::legacy::Discount;
 pub use shopkit_core::{AdminClient, GraphqlError, GraphqlResponse, Rest, RestError, RestResponse, ShopDomain};
+pub use welcome::{welcome, welcome_page};
 
 /// Registers ShopKit with a Laravel Rust application.
 #[derive(Debug, Default, Clone)]

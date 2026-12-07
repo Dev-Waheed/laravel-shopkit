@@ -36,6 +36,9 @@ use laravel::config::Section;
 /// | `SHOPKIT_SIGNED_MAX_AGE` | Max age of signed proxy/OAuth requests, seconds | `300` |
 /// | `SHOPKIT_BILLING_ALLOW_TEST` | Accept test subscriptions in plan checks (dev and staff stores always pass) | `false` |
 /// | `SHOPKIT_BILLING_TRIAL_ONCE` | One free trial per shop across reinstalls (legacy billing) | `true` |
+/// | `SHOPKIT_PLAN_CACHE_TTL` | Seconds to remember a shop's active plan between plan checks (`0` turns it off) | `60` |
+/// | `SHOPKIT_TOKEN_STORE` | Where tokens live: `database` or `cache` (the Laravel cache, such as Redis) | `database` |
+/// | `SHOPKIT_TOKEN_CACHE_STORE` | With `SHOPKIT_TOKEN_STORE=cache`: the cache store's name | the default store |
 ///
 /// The `SHOPIFY_*` names describe what the values are; they match what the Shopify CLI
 /// writes for you.
@@ -131,6 +134,15 @@ pub struct ShopKitConfig {
     /// Accept test subscriptions.
     #[env("SHOPKIT_BILLING_ALLOW_TEST", default = false)]
     pub billing_allow_test: bool,
+    /// Seconds a shop's active plan is remembered between plan checks; `0` turns it off.
+    #[env("SHOPKIT_PLAN_CACHE_TTL", default = 60)]
+    pub plan_cache_ttl: u64,
+    /// Where tokens live: `database` or `cache`.
+    #[env("SHOPKIT_TOKEN_STORE", default = "database")]
+    pub token_store: String,
+    /// The cache store for tokens when `token_store` is `cache`; empty for the default.
+    #[env("SHOPKIT_TOKEN_CACHE_STORE", default = "")]
+    pub token_cache_store: String,
     /// Test-only: send every shop's API traffic here.
     #[env("SHOPKIT_SHOP_BASE_OVERRIDE", default = "")]
     pub shop_base_override: String,

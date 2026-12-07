@@ -1,5 +1,5 @@
-//! Database-backed token and receipt stores. Tokens are encrypted with the
-//! application's key (`laravel::crypt`) before they are written.
+//! Token and receipt stores, in the database or the Laravel cache. Tokens are encrypted
+//! with the application's key (`laravel::crypt`) before they are written.
 
 use async_trait::async_trait;
 use laravel::crypt;
@@ -222,6 +222,201 @@ impl TokenStore for DatabaseTokenStore {
 /// How long Shopify replays a legacy-token migration for a retry: seven days.
 const LEGACY_RETRY_WINDOW_SECS: i64 = 7 * 86_400;
 
+/// Stores tokens in the Laravel cache (`SHOPKIT_TOKEN_STORE=cache`), so they live in
+/// Redis or whichever store the cache uses. Tokens are encrypted with the application's
+/// key, as in [`DatabaseTokenStore`].
+///
+/// Use a store that keeps entries until they are deleted (Redis without an eviction
+/// policy, or the `database` store), not `memory`: a shop whose token is evicted cannot
+/// be reached from jobs until the merchant opens the app again.
+#[derive(Debug, Default, Clone)]
+pub struct CacheTokenStore {
+    store: Option<String>,
+}
+
+/// How long cached offline tokens and legacy backups are kept: ten years, the cache's
+/// stand-in for "until deleted".
+const CACHE_FOREVER: std::time::Duration = std::time::Duration::from_secs(10 * 365 * 86_400);
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CachedOffline {
+    access_token: String,
+    access_expires_at: Option<i64>,
+    refresh_token: Option<String>,
+    refresh_expires_at: Option<i64>,
+    scopes: String,
+    version: i64,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CachedOnline {
+    access_token: String,
+    expires_at: i64,
+    scopes: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CachedLegacy {
+    access_token: String,
+    backed_up_at: i64,
+}
+
+impl CacheTokenStore {
+    /// Uses the cache store named `store`, or the default store for `None`.
+    pub fn new(store: Option<String>) -> Self {
+        Self { store: store.filter(|s| !s.trim().is_empty()) }
+    }
+
+    fn repository(&self) -> Result<laravel::cache::Repository, StoreError> {
+        match &self.store {
+            Some(name) => laravel::cache::store(name),
+            None => laravel::cache::manager().default_store(),
+        }
+        .map_err(store_err)
+    }
+
+    /// Replaces the stored scopes of the shop's offline token, after `app/scopes_update`.
+    async fn set_scopes(&self, shop: &ShopDomain, scopes: &str) -> laravel::Result<()> {
+        let repository = self.repository().map_err(|e| laravel::abort_with(500, e.to_string()))?;
+        let key = Self::offline_key(shop);
+        let lock =
+            repository.lock(&format!("shopkit:tokens:lock:{}", shop.as_str()), std::time::Duration::from_secs(10));
+        lock.block(std::time::Duration::from_secs(5))
+            .get(|| async {
+                let current: Option<CachedOffline> = repository.get(&key).await?;
+                if let Some(mut cached) = current {
+                    cached.scopes = scopes.to_owned();
+                    repository.put(&key, &cached, CACHE_FOREVER).await?;
+                }
+                Ok(())
+            })
+            .await
+    }
+
+    fn offline_key(shop: &ShopDomain) -> String {
+        format!("shopkit:tokens:offline:{}", shop.as_str())
+    }
+
+    fn online_key(shop: &ShopDomain) -> String {
+        format!("shopkit:tokens:online:{}", shop.as_str())
+    }
+
+    fn legacy_key(shop: &ShopDomain) -> String {
+        format!("shopkit:tokens:legacy:{}", shop.as_str())
+    }
+}
+
+#[async_trait]
+impl TokenStore for CacheTokenStore {
+    async fn offline(&self, shop: &ShopDomain) -> Result<Option<OfflineToken>, StoreError> {
+        let cached: Option<CachedOffline> =
+            self.repository()?.get(&Self::offline_key(shop)).await.map_err(store_err)?;
+        let Some(cached) = cached else { return Ok(None) };
+        Ok(Some(OfflineToken {
+            access_token: decrypt(&cached.access_token)?,
+            access_expires_at: cached.access_expires_at,
+            refresh_token: cached.refresh_token.as_deref().map(decrypt).transpose()?,
+            refresh_expires_at: cached.refresh_expires_at,
+            scopes: cached.scopes,
+            version: cached.version,
+        }))
+    }
+
+    async fn save_offline(
+        &self,
+        shop: &ShopDomain,
+        token: &OfflineToken,
+        expected_version: Option<i64>,
+    ) -> Result<SaveOutcome, StoreError> {
+        let access_token = encrypt(&token.access_token)?;
+        let refresh_token = token.refresh_token.as_ref().map(encrypt).transpose()?;
+        let repository = self.repository()?;
+        let key = Self::offline_key(shop);
+        // The cache has no conditional write, so a lock shared by every process using the
+        // store makes the version check and the write one step.
+        let lock =
+            repository.lock(&format!("shopkit:tokens:lock:{}", shop.as_str()), std::time::Duration::from_secs(10));
+        lock.block(std::time::Duration::from_secs(5))
+            .get(|| async {
+                let current: Option<CachedOffline> = repository.get(&key).await?;
+                let stored = current.map(|c| c.version);
+                let version = match expected_version {
+                    Some(expected) if stored != Some(expected) => return Ok(SaveOutcome::Conflict),
+                    Some(expected) => expected + 1,
+                    None => stored.unwrap_or(0) + 1,
+                };
+                let cached = CachedOffline {
+                    access_token,
+                    access_expires_at: token.access_expires_at,
+                    refresh_token,
+                    refresh_expires_at: token.refresh_expires_at,
+                    scopes: token.scopes.clone(),
+                    version,
+                };
+                repository.put(&key, &cached, CACHE_FOREVER).await?;
+                Ok(SaveOutcome::Saved(version))
+            })
+            .await
+            .map_err(store_err)
+    }
+
+    async fn online(&self, shop: &ShopDomain, user_id: &str) -> Result<Option<OnlineToken>, StoreError> {
+        let users: Option<std::collections::HashMap<String, CachedOnline>> =
+            self.repository()?.get(&Self::online_key(shop)).await.map_err(store_err)?;
+        let Some(cached) = users.and_then(|mut users| users.remove(user_id)) else { return Ok(None) };
+        Ok(Some(OnlineToken {
+            access_token: decrypt(&cached.access_token)?,
+            expires_at: cached.expires_at,
+            user_id: user_id.to_owned(),
+            scopes: cached.scopes,
+        }))
+    }
+
+    async fn save_online(&self, shop: &ShopDomain, token: &OnlineToken) -> Result<(), StoreError> {
+        let repository = self.repository()?;
+        let key = Self::online_key(shop);
+        // One entry per shop, so `forget_shop` can delete every staff member's token. Two
+        // staff members saving at once may drop one token; it is exchanged again.
+        let mut users: std::collections::HashMap<String, CachedOnline> =
+            repository.get(&key).await.map_err(store_err)?.unwrap_or_default();
+        let now = unix_now();
+        users.retain(|_, cached| cached.expires_at > now);
+        users.insert(
+            token.user_id.clone(),
+            CachedOnline {
+                access_token: encrypt(&token.access_token)?,
+                expires_at: token.expires_at,
+                scopes: token.scopes.clone(),
+            },
+        );
+        let longest = users.values().map(|c| c.expires_at).max().unwrap_or(now);
+        let ttl = std::time::Duration::from_secs(u64::try_from(longest - now).unwrap_or(0).max(60));
+        repository.put(&key, &users, ttl).await.map_err(store_err)
+    }
+
+    async fn forget_shop(&self, shop: &ShopDomain) -> Result<(), StoreError> {
+        let repository = self.repository()?;
+        for key in [Self::offline_key(shop), Self::online_key(shop), Self::legacy_key(shop)] {
+            repository.forget(&key).await.map_err(store_err)?;
+        }
+        Ok(())
+    }
+
+    async fn backup_legacy(&self, shop: &ShopDomain, legacy_token: &Secret) -> Result<(), StoreError> {
+        let cached = CachedLegacy { access_token: encrypt(legacy_token)?, backed_up_at: unix_now() };
+        let ttl = std::time::Duration::from_secs(LEGACY_RETRY_WINDOW_SECS.unsigned_abs());
+        self.repository()?.put(&Self::legacy_key(shop), &cached, ttl).await.map_err(store_err)
+    }
+
+    async fn legacy_backup(&self, shop: &ShopDomain) -> Result<Option<Secret>, StoreError> {
+        let cached: Option<CachedLegacy> = self.repository()?.get(&Self::legacy_key(shop)).await.map_err(store_err)?;
+        cached
+            .filter(|c| c.backed_up_at >= unix_now() - LEGACY_RETRY_WINDOW_SECS)
+            .map(|c| decrypt(&c.access_token))
+            .transpose()
+    }
+}
+
 /// Records webhook IDs in `shopkit_webhook_receipts`, relying on its unique index.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct DatabaseReceiptStore;
@@ -384,6 +579,10 @@ pub(crate) async fn upsert_charge(
 
 /// Updates the stored scopes after `app/scopes_update`.
 pub(crate) async fn update_scopes(shop: &ShopDomain, scopes: &str) -> laravel::Result<()> {
+    let settings = laravel::config().section::<crate::config::ShopKitConfig>().clone();
+    if settings.token_store.trim() == "cache" {
+        return CacheTokenStore::new(Some(settings.token_cache_store)).set_scopes(shop, scopes).await;
+    }
     db::table("shopkit_offline_tokens")
         .filter(col("shop_domain").eq(shop.as_str()))
         .update(values! { scopes: scopes })

@@ -82,3 +82,21 @@ impl MigrateShopToken {
         Ok(())
     }
 }
+
+/// A new install's slow work: `on_install` hooks, per-shop webhook registration and the
+/// web pixel. Queued by the first request that exchanges the shop's token. Failures are
+/// logged and the job is not retried, so hooks run once.
+#[derive(Queueable)]
+pub struct FinishInstall {
+    /// Shop domain, from the verified session token.
+    pub shop: String,
+}
+
+#[job(name = "shopkit.finish_install")]
+impl FinishInstall {
+    async fn handle(self, shopkit: Inject<ShopKit>) -> laravel::Result<()> {
+        let shop = ShopDomain::parse(&self.shop).map_err(|e| laravel::abort_with(500, e.to_string()))?;
+        crate::install::finish_install(&shopkit, &shop).await;
+        Ok(())
+    }
+}

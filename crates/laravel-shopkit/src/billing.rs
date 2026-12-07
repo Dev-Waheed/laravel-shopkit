@@ -5,6 +5,10 @@ use laravel::axum::response::{IntoResponse, Response};
 use serde_json::json;
 pub use shopkit_core::billing::{PlanCheck, Subscription, active_subscriptions, pricing_page_url};
 
+use std::collections::HashMap;
+
+use shopkit_core::shop::ShopDomain;
+
 use crate::extract::{VerifiedShop, top_level_redirect};
 use crate::service::ShopKit;
 
@@ -23,7 +27,9 @@ pub enum PlanResponse {
 
 /// Checks that the shop has an active subscription to one of `plans` (any plan when
 /// empty), using Shopify App Pricing. Test subscriptions count only when
-/// `SHOPKIT_BILLING_ALLOW_TEST=true`.
+/// `SHOPKIT_BILLING_ALLOW_TEST=true`. A pass is remembered per shop for
+/// `SHOPKIT_PLAN_CACHE_TTL` seconds (60 by default) in the Laravel cache; a plan change
+/// clears it (see [`forget_cached_plan`]).
 ///
 /// ```ignore
 /// pub async fn reports(shop: VerifiedShop) -> Result<Json<Value>, Response> {
@@ -48,18 +54,26 @@ pub async fn require_plan(
             current_period_end: None,
         });
     }
+    let ttl = settings.plan_cache_ttl;
+    if ttl > 0
+        && let Some(subscription) = cached_plan(shop.shop(), plans).await
+    {
+        return Ok(subscription);
+    }
     let free = shopkit.free_access();
     if free.is_enabled() {
         match shopkit_core::billing::shop_plan(shop.admin()).await {
             Ok(store_plan) if free.allows(&store_plan) => {
-                return Ok(Subscription {
+                let subscription = Subscription {
                     id: "free".to_owned(),
                     name: format!("Free ({})", store_plan.display_name),
                     status: "ACTIVE".to_owned(),
                     test: false,
                     trial_days: None,
                     current_period_end: None,
-                });
+                };
+                remember_plan(shop.shop(), plans, &subscription, ttl).await;
+                return Ok(subscription);
             }
             Ok(_) => {}
             Err(error) => tracing::warn!(%error, shop = %shop.shop(), "could not read the store plan"),
@@ -73,7 +87,10 @@ pub async fn require_plan(
                 StatusCode::BAD_GATEWAY.into_response()
             })?;
     match check {
-        PlanCheck::Allowed(subscription) => Ok(subscription),
+        PlanCheck::Allowed(subscription) => {
+            remember_plan(shop.shop(), plans, &subscription, ttl).await;
+            Ok(subscription)
+        }
         PlanCheck::Frozen(subscription) => {
             tracing::info!(shop = %shop.shop(), plan = %subscription.name, "subscription is frozen");
             Err(frozen_response(respond))
@@ -89,6 +106,52 @@ pub async fn require_plan(
                 response
             }
         }),
+    }
+}
+
+/// The cache entry for a shop's plan checks: one entry per shop, holding the subscription
+/// that passed each set of plans, so one `forget` clears them all.
+fn plan_cache_key(shop: &ShopDomain) -> String {
+    format!("shopkit:plans:{}", shop.as_str())
+}
+
+/// The plan list as a map key: lower-cased and sorted, since plan names match without case.
+fn plans_key(plans: &[&str]) -> String {
+    let mut names: Vec<String> = plans.iter().map(|p| p.to_ascii_lowercase()).collect();
+    names.sort();
+    names.join("\n")
+}
+
+async fn cached_plan(shop: &ShopDomain, plans: &[&str]) -> Option<Subscription> {
+    match laravel::cache::get::<HashMap<String, Subscription>>(&plan_cache_key(shop)).await {
+        Ok(entry) => entry?.remove(&plans_key(plans)),
+        Err(error) => {
+            tracing::warn!(%error, %shop, "could not read the plan cache");
+            None
+        }
+    }
+}
+
+/// Remembers a passed plan check for `ttl` seconds. Only passes are cached, so a merchant
+/// who just picked a plan gets in on the next request.
+async fn remember_plan(shop: &ShopDomain, plans: &[&str], subscription: &Subscription, ttl: u64) {
+    if ttl == 0 {
+        return;
+    }
+    let key = plan_cache_key(shop);
+    let mut entry: HashMap<String, Subscription> = laravel::cache::get(&key).await.ok().flatten().unwrap_or_default();
+    entry.insert(plans_key(plans), subscription.clone());
+    if let Err(error) = laravel::cache::put(&key, &entry, std::time::Duration::from_secs(ttl)).await {
+        tracing::warn!(%error, %shop, "could not write the plan cache");
+    }
+}
+
+/// Forgets the shop's cached plan checks, so the next [`require_plan`] asks Shopify.
+/// ShopKit calls it when a plan changes (the `app_subscriptions/update` webhook or a
+/// billing return); call it yourself after changing a subscription another way.
+pub async fn forget_cached_plan(shop: &ShopDomain) {
+    if let Err(error) = laravel::cache::forget(&plan_cache_key(shop)).await {
+        tracing::warn!(%error, %shop, "could not clear the plan cache");
     }
 }
 

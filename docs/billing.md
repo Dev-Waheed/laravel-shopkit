@@ -35,7 +35,9 @@ Without a matching plan:
 
 The plan page is `https://admin.shopify.com/store/<store>/charges/<app handle>/pricing_plans`.
 
-Plan checks ask Shopify each time (`currentAppInstallation.activeSubscriptions`), so they are always current. Only `ACTIVE` subscriptions count; `FROZEN`, `PENDING`, `CANCELLED`, `DECLINED` and `EXPIRED` do not.
+Plan checks ask Shopify (`currentAppInstallation.activeSubscriptions`). A check that passes is remembered per shop in the Laravel cache for `SHOPKIT_PLAN_CACHE_TTL` seconds (60 by default; `0` turns it off), so a busy page does not call Shopify on every request. Only passes are cached: a merchant who just picked a plan gets in on the next request. The cache is cleared when the plan changes, through the `app_subscriptions/update` webhook (subscribe to it in `shopify.app.toml`) or a legacy billing return. If you change a subscription another way, clear it yourself with `shopkit::billing::forget_cached_plan(&shop).await`. With several servers, use a shared cache store (Redis or `database`) so the webhook clears it everywhere.
+
+Only `ACTIVE` subscriptions count; `FROZEN`, `PENDING`, `CANCELLED`, `DECLINED` and `EXPIRED` do not.
 
 A `FROZEN` subscription means Shopify paused billing because the store itself is frozen (usually an unpaid Shopify bill). The merchant already has a plan, so ShopKit does not send them to pick one again: `PlanResponse::Json` and `Subscribed` answer `402` with `{ "status": "frozen" }` and no plan URL, and `PlanResponse::Page` shows a short message. The subscription becomes `ACTIVE` again when the store is unfrozen. `check_plan` returns `PlanCheck::Frozen` for it.
 

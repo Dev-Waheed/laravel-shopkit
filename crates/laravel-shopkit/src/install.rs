@@ -3,15 +3,26 @@
 use shopkit_core::shop::ShopDomain;
 use shopkit_core::webhooks::register_subscriptions;
 
+use crate::jobs::FinishInstall;
 use crate::service::{InstallEvent, ShopKit};
 use crate::store::set_shop_status;
 
-/// Records the install, runs install hooks and registers per-shop webhooks. Failures are
-/// logged, not returned: the merchant has already approved the install.
+/// Records the install, then queues the slow part ([`finish_install`]) so the merchant's
+/// first page load does not wait for it. Failures are logged, not returned: the merchant
+/// has already approved the install.
 pub(crate) async fn after_install(shopkit: &ShopKit, shop: &ShopDomain) {
     if let Err(error) = set_shop_status(shop, "installed").await {
         tracing::error!(%error, %shop, "could not record the install");
     }
+    if let Err(error) = (FinishInstall { shop: shop.as_str().to_owned() }).dispatch().await {
+        tracing::error!(%error, %shop, "could not queue the install work; running it now");
+        finish_install(shopkit, shop).await;
+    }
+}
+
+/// Runs install hooks, registers per-shop webhooks and creates the web pixel. Runs in the
+/// [`FinishInstall`] job.
+pub(crate) async fn finish_install(shopkit: &ShopKit, shop: &ShopDomain) {
     if let Err(error) = shopkit.hooks.run_installed(InstallEvent { shop: shop.clone() }).await {
         tracing::error!(%error, %shop, "an install hook failed");
     }
