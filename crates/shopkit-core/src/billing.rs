@@ -10,6 +10,7 @@
 //! - <https://shopify.dev/docs/apps/launch/billing/managed-pricing>
 //! - <https://shopify.dev/docs/api/admin-graphql/latest/objects/AppSubscription>
 //! - <https://shopify.dev/docs/api/admin-graphql/latest/enums/AppSubscriptionStatus>
+//! - <https://shopify.dev/docs/api/admin-graphql/latest/mutations/appSubscriptionCancel>
 
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "legacy-billing")]
@@ -50,6 +51,38 @@ pub async fn active_subscriptions(admin: &AdminClient) -> Result<Vec<Subscriptio
     let response = admin.graphql(ACTIVE_SUBSCRIPTIONS).estimated_cost(10.0).send().await?;
     let list = response.data["currentAppInstallation"]["activeSubscriptions"].clone();
     serde_json::from_value(list).map_err(|_| GraphqlError::BadResponse)
+}
+
+/// Cancels one of the shop's app subscriptions and returns it with its new status
+/// (`CANCELLED`). `subscription_id` is a global ID or a bare numeric charge ID. With
+/// `prorate`, Shopify credits the merchant for the unused part of the billing period.
+///
+/// Works for subscriptions created with the Billing API, including those that predate a
+/// move to App Pricing. Merchants change or cancel App Pricing plans on Shopify's plan page.
+pub async fn cancel_subscription(
+    admin: &AdminClient,
+    subscription_id: &str,
+    prorate: bool,
+) -> Result<Subscription, GraphqlError> {
+    let id = if !subscription_id.is_empty() && subscription_id.bytes().all(|b| b.is_ascii_digit()) {
+        format!("gid://shopify/AppSubscription/{subscription_id}")
+    } else {
+        subscription_id.to_owned()
+    };
+    let mutation = r#"mutation ShopKitCancel($id: ID!, $prorate: Boolean) {
+  appSubscriptionCancel(id: $id, prorate: $prorate) {
+    appSubscription { id name status test trialDays currentPeriodEnd }
+    userErrors { field message }
+  }
+}"#;
+    let response =
+        admin.graphql(mutation).variables(serde_json::json!({ "id": id, "prorate": prorate })).send().await?;
+    let errors = response.user_errors("appSubscriptionCancel");
+    if !errors.is_empty() {
+        return Err(GraphqlError::Errors(serde_json::Value::Array(errors)));
+    }
+    serde_json::from_value(response.data["appSubscriptionCancel"]["appSubscription"].clone())
+        .map_err(|_| GraphqlError::BadResponse)
 }
 
 /// What a plan check decided.

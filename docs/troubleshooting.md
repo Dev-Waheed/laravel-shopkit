@@ -35,6 +35,10 @@ Your frontend sends `?shop=` or a shop header that does not match the session to
 
 The shop's refresh token expired after about 90 days without use. It recovers when a merchant opens the app. Prevent it with `schedule_token_renewal()`.
 
+## `AppKeyMissing` errors
+
+Code asked for an application-only token, but no app key is configured. Run `cargo run -- shopkit:app-key`, register the printed JWK in the Dev Dashboard, and set `SHOPIFY_APP_KEY_ID` and `SHOPIFY_APP_PRIVATE_KEY_PATH`. See [Tokens](tokens.md#application-only-tokens-recommended).
+
 ## `Forbidden` (403) from the Admin API
 
 The app lacks a scope, or your server's IP is not on the app's IP allowlist. Update `[access_scopes]` and redeploy; merchants approve new scopes the next time they open the app.

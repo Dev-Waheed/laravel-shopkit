@@ -49,6 +49,52 @@ if let Some(url) = admin.bulk_result_url(&id).await? {
 }
 ```
 
+## Storefront API
+
+Create a Storefront access token for the shop through the Admin API, then query the Storefront API with it. Creating tokens needs an `unauthenticated_*` scope, such as `unauthenticated_read_product_listings`; a shop can have 100 tokens.
+
+```rust
+use shopkit::core::storefront::{self, StorefrontClient};
+
+let token = storefront::ensure_token(&admin, "Headless storefront").await?; // reuses a token with this title
+let client = StorefrontClient::for_admin(&admin, token.access_token);
+let response = client.graphql("{ shop { name } }").send().await?;
+```
+
+`storefront::create_token`, `list_tokens` and `delete_token(&admin, &id)` manage tokens directly. The token is a `Secret` and never shows in logs. The client posts to `https://{shop}/api/{version}/graphql.json` with `X-Shopify-Storefront-Access-Token` and never sends the Admin token. It does not retry: `401` is `Unauthorized`, `429` or `430` is `Throttled`.
+
+## Access scopes
+
+```rust
+use shopkit::core::scopes;
+
+let granted = scopes::granted(&admin).await?;                       // ["write_products", ...]
+let missing = scopes::missing(&admin, &scopes::split(&settings.scopes)).await?;
+let revoked = scopes::revoke(&admin, &["read_discounts"]).await?;   // optional scopes only
+```
+
+A `write_` scope covers its `read_` scope. Optional scopes (`optional_scopes` in `shopify.app.toml`) are requested in the browser with App Bridge, `await shopify.scopes.request(["read_discounts"])`, which answers `granted-all` or `declined-all`. Shopify refuses to revoke required scopes; that comes back as `Errors(..)`.
+
+## Metafields and metaobjects
+
+```rust
+use shopkit::core::metafields::{self, MetafieldInput, MetafieldKey};
+
+metafields::set_metafields(&admin, &[MetafieldInput {
+    owner_id: "gid://shopify/Product/1".into(),
+    namespace: "custom".into(),
+    key: "care_guide".into(),
+    kind: "multi_line_text_field".into(),
+    value: "Hand wash".into(),
+}]).await?;                                       // at most 25 per call, all or nothing
+metafields::delete_metafields(&admin, &[MetafieldKey { owner_id, namespace, key }]).await?;
+
+let author = metafields::upsert_metaobject(&admin, "$app:author", "jane", &[("name", "Jane")]).await?;
+let found = metafields::metaobject_by_handle(&admin, "$app:author", "jane").await?; // Option<Metaobject>
+```
+
+Shopify's `userErrors` come back as `Errors(..)`. For settings that theme app extensions read, use `extensions::set_app_metafields`.
+
 ## REST (legacy)
 
 Shopify treats the REST Admin API as legacy, and new public apps must use GraphQL. ShopKit includes a REST client so existing code can move over step by step.
@@ -99,6 +145,7 @@ Errors come back as `RestError`. `RestError::Api { status, message }` flattens S
 | --- | --- | --- |
 | `Token(NotInstalled)` | No token for the shop | The shop uninstalled; stop processing it |
 | `Token(ReauthorizationRequired)` | The refresh token expired | The merchant opens the app once; schedule [token renewal](Tokens#renewing-dormant-shops) |
+| `Token(AppKeyMissing)` | An application-only token was asked for without an app key | Run `shopkit:app-key` and set `SHOPIFY_APP_KEY_ID` (see [Tokens](Tokens#application-only-tokens-recommended)) |
 | `Unauthorized` | `401` after a refresh | The app was uninstalled or the token revoked |
 | `Forbidden` | `403` | Add the scope, or check the IP allowlist |
 | `Throttled` | Still throttled after retries | Reduce query cost or spread work across jobs |
