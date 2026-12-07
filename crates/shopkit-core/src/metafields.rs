@@ -46,8 +46,10 @@ pub struct MetafieldKey {
     pub key: String,
 }
 
-/// Creates or updates metafields, on one owner or several, in one atomic call: if any
-/// fails, none is written. Shopify takes at most 25 per call. Returns the metafields' IDs.
+/// Creates or updates metafields, on one owner or several. Shopify takes at most 25 per
+/// call, so longer lists go in batches of 25; each batch is atomic (if one metafield in
+/// it fails, none of that batch is written) and an error stops the remaining batches.
+/// Returns the metafields' IDs.
 pub async fn set_metafields(admin: &AdminClient, fields: &[MetafieldInput]) -> Result<Vec<String>, GraphqlError> {
     if fields.is_empty() {
         return Ok(Vec::new());
@@ -61,11 +63,19 @@ pub async fn set_metafields(admin: &AdminClient, fields: &[MetafieldInput]) -> R
     let mutation = r#"mutation ShopKitMetafieldsSet($metafields: [MetafieldsSetInput!]!) {
   metafieldsSet(metafields: $metafields) { metafields { id } userErrors { field message code } }
 }"#;
-    let response = admin.graphql(mutation).variables(json!({ "metafields": metafields })).send().await?;
-    check(&response, "metafieldsSet")?;
-    let list = response.data["metafieldsSet"]["metafields"].as_array().ok_or(GraphqlError::BadResponse)?;
-    Ok(list.iter().filter_map(|m| m["id"].as_str().map(str::to_owned)).collect())
+    // Shopify takes at most 25 metafields per call; each batch is all or nothing.
+    let mut ids = Vec::with_capacity(metafields.len());
+    for batch in metafields.chunks(METAFIELDS_PER_CALL) {
+        let response = admin.graphql(mutation).variables(json!({ "metafields": batch })).send().await?;
+        check(&response, "metafieldsSet")?;
+        let list = response.data["metafieldsSet"]["metafields"].as_array().ok_or(GraphqlError::BadResponse)?;
+        ids.extend(list.iter().filter_map(|m| m["id"].as_str().map(str::to_owned)));
+    }
+    Ok(ids)
 }
+
+/// Shopify's limit for `metafieldsSet`.
+pub const METAFIELDS_PER_CALL: usize = 25;
 
 /// Deletes metafields. Returns how many existed and were deleted.
 pub async fn delete_metafields(admin: &AdminClient, keys: &[MetafieldKey]) -> Result<usize, GraphqlError> {

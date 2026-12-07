@@ -29,6 +29,10 @@ All notable changes to this project are documented here. The format follows [Kee
 - Webhooks: `register_webhooks` accepts `WebhookSubscription`s with `filter`, `include_fields`, `metafield_namespaces` and a non-HTTP `uri` (Google Pub/Sub `pubsub://`, Amazon EventBridge `arn:aws:events:`); `register_webhooks(["topic"])` still works. `register_subscriptions` takes topics or subscriptions and sends `uri` instead of the deprecated `callbackUrl`.
 - Webhooks: `shopkit:make-webhook <topic>` prints an `on_webhook` stub and the `shopify.app.toml` lines for a topic.
 - Testing: `shopkit_testing::install_shop` gives a shop tokens through the fake; the new `laravel` feature adds `shopkit_testing::laravel` (`acting_as_shop`, `authorization`, `session_token`, `webhook`, `webhook_at`, `send_webhook`) for Laravel app tests.
+- Two servers refreshing the same shop at once: when Shopify refuses the refresh token because the other server used it first, ShopKit now waits up to a second for that server's new token instead of failing with `ReauthorizationRequired` (fixes a flaky `t12` test).
+- `shopkit:migrate-tokens` and `shopkit:refresh-tokens` work with `SHOPKIT_TOKEN_STORE=cache`: they go through installed shops from `shopkit_shops` and let the token manager skip the ones with nothing to do.
+- `metafields::set_metafields` sends longer lists in batches of 25 (`METAFIELDS_PER_CALL`).
+- `shopkit::billing::cancel_subscription` re-export; per-shop webhook subscriptions are kept as typed `WebhookSubscription`s; `FakeShopify` accepts its online token (`ONLINE_ACCESS_TOKEN`) on the Admin API.
 
 ### Second parity pass (September to December 2026) and Shopify platform changes
 

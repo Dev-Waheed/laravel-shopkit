@@ -42,6 +42,8 @@ pub const CLIENT_SECRET: &str = "test-client-secret";
 pub const SECOND_CLIENT_ID: &str = "second-client-id";
 /// A second app's client secret.
 pub const SECOND_CLIENT_SECRET: &str = "second-client-secret";
+/// The online access token the fake issues for every staff member.
+pub const ONLINE_ACCESS_TOKEN: &str = "shpua_online";
 
 /// Builds a checkout, customer account or POS extension token: `dest` is a bare host,
 /// there is no `iss`, and `sub` is the customer's GID when given.
@@ -511,7 +513,7 @@ async fn token_endpoint(
                         == Some("urn:shopify:params:oauth:token-type:online-access-token")
                     {
                         return axum::Json(json!({
-                            "access_token": "shpua_online",
+                            "access_token": ONLINE_ACCESS_TOKEN,
                             "scope": "read_products",
                             "expires_in": 86_400,
                             "associated_user_scope": "read_products",
@@ -576,7 +578,10 @@ async fn graphql_endpoint(
     let authorized = {
         let shops = inner.shops.lock().unwrap();
         shops.get(&shop).is_some_and(|s| {
-            (s.access_valid && s.access_token.as_deref() == Some(token)) || s.app_only_tokens.iter().any(|t| t == token)
+            (s.access_valid && s.access_token.as_deref() == Some(token))
+                || s.app_only_tokens.iter().any(|t| t == token)
+                // The online token the fake issues to every staff member.
+                || token == ONLINE_ACCESS_TOKEN
         })
     };
     if !authorized {
@@ -632,7 +637,10 @@ async fn rest_endpoint(
     let authorized = {
         let shops = inner.shops.lock().unwrap();
         shops.get(&shop).is_some_and(|s| {
-            (s.access_valid && s.access_token.as_deref() == Some(token)) || s.app_only_tokens.iter().any(|t| t == token)
+            (s.access_valid && s.access_token.as_deref() == Some(token))
+                || s.app_only_tokens.iter().any(|t| t == token)
+                // The online token the fake issues to every staff member.
+                || token == ONLINE_ACCESS_TOKEN
         })
     };
     if !authorized {

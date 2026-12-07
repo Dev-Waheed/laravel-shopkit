@@ -127,7 +127,7 @@ impl ShopKitServiceProvider {
         I: IntoIterator<Item = T>,
         T: Into<WebhookSubscription>,
     {
-        self.hooks.register_topics.extend(topics.into_iter().map(|t| t.into().to_spec()));
+        self.hooks.register_topics.extend(topics.into_iter().map(Into::into));
         self
     }
 
@@ -259,7 +259,14 @@ impl ServiceProvider for ShopKitServiceProvider {
 
         let settings = app.config().section::<ShopKitConfig>().clone();
         let mut hooks = self.hooks.clone();
-        hooks.register_topics.extend(settings.webhooks.iter().map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()));
+        hooks.register_topics.extend(
+            settings
+                .webhooks
+                .iter()
+                .map(|t| t.trim().to_owned())
+                .filter(|t| !t.is_empty())
+                .map(WebhookSubscription::from),
+        );
         let hooks = Arc::new(hooks);
         app.singleton(move |app| {
             let hooks = hooks.clone();

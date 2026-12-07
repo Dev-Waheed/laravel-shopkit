@@ -3,7 +3,7 @@
 use laravel::axum::http::{HeaderValue, StatusCode};
 use laravel::axum::response::{IntoResponse, Response};
 use serde_json::json;
-pub use shopkit_core::billing::{PlanCheck, Subscription, active_subscriptions, pricing_page_url};
+pub use shopkit_core::billing::{PlanCheck, Subscription, active_subscriptions, cancel_subscription, pricing_page_url};
 
 use std::collections::HashMap;
 

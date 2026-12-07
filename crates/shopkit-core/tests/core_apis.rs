@@ -469,3 +469,35 @@ async fn app_only_token_without_an_app_key_names_the_missing_setting() {
     assert!(message.contains("shopkit:app-key") && message.contains("SHOPIFY_APP_KEY_ID"), "{message}");
     assert!(!message.contains("refresh token"), "not a re-authorization problem: {message}");
 }
+
+#[tokio::test]
+async fn metafields_are_set_in_batches_of_25() {
+    let (fake, admin) = installed().await;
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let seen = calls.clone();
+    fake.respond_with(move |_, body| {
+        if !query_of(body).contains("metafieldsSet") {
+            return Value::Null;
+        }
+        let fields = body["variables"]["metafields"].as_array().unwrap();
+        seen.lock().unwrap().push(fields.len());
+        let set: Vec<Value> = fields
+            .iter()
+            .map(|f| json!({ "id": format!("gid://shopify/Metafield/{}", f["key"].as_str().unwrap()) }))
+            .collect();
+        json!({ "metafieldsSet": { "metafields": set, "userErrors": [] } })
+    });
+    let input: Vec<MetafieldInput> = (0..60)
+        .map(|i| MetafieldInput {
+            owner_id: "gid://shopify/Product/1".into(),
+            namespace: "custom".into(),
+            key: format!("k{i}"),
+            kind: "single_line_text_field".into(),
+            value: "v".into(),
+        })
+        .collect();
+    let ids = shopkit_core::metafields::set_metafields(&admin, &input).await.unwrap();
+    assert_eq!(*calls.lock().unwrap(), vec![25, 25, 10]);
+    assert_eq!(ids.len(), 60);
+    assert_eq!(ids[59], "gid://shopify/Metafield/k59");
+}

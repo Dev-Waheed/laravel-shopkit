@@ -37,8 +37,12 @@ async fn reports(paid: Subscribed) -> String {
 /// Which token each client sends. Only a test may print a token.
 async fn tokens(shop: VerifiedShop) -> laravel::Result<Json<Value>> {
     let offline = shop.admin().access_token().await?;
-    let online = shop.admin_online().await?.access_token().await?;
-    Ok(Json(json!({ "offline": offline.expose(), "online": online.expose() })))
+    let client = shop.admin_online().await?;
+    let online = client.access_token().await?;
+    let called = client.graphql("{ shop { myshopifyDomain } }").send().await?;
+    Ok(Json(
+        json!({ "offline": offline.expose(), "online": online.expose(), "called": called.data["shop"]["myshopifyDomain"] }),
+    ))
 }
 
 async fn me(shop: VerifiedShop) -> String {
@@ -238,6 +242,7 @@ async fn admin_online_acts_as_the_staff_member() {
     let body = response.json();
     assert_eq!(body["online"], "shpua_online");
     assert_ne!(body["offline"], body["online"]);
+    assert_eq!(body["called"], SHOP, "the online client reaches the Admin API");
     assert_eq!(fake.exchanges(), 2, "one offline and one online exchange");
 
     // The online token is stored and reused.
@@ -373,4 +378,24 @@ async fn the_welcome_page_shows_the_install_and_escapes_nav_links() {
         .assert_see_html(r#"<s-link href="/settings">Settings</s-link>"#)
         .assert_see_html(r#"<s-link href="/a?x=1&amp;y=2">&lt;b&gt;Bold&lt;/b&gt;</s-link>"#)
         .assert_dont_see_html("<b>Bold</b>");
+}
+
+#[laravel::test]
+async fn token_commands_find_shops_when_tokens_live_in_the_cache() {
+    const SHOP: &str = "cached-renewal.myshopify.com";
+    let fake = FakeShopify::start().await;
+    let app = configure(&fake, &[("SHOPKIT_TOKEN_STORE", "cache")]).create();
+    let token = app.scope(async || mint_session_token(SHOP, "42", now(), 60)).await;
+    app.get("/api/tokens").token(&token).await.assert_ok();
+
+    app.command("shopkit:refresh-tokens --days 100 --dry-run")
+        .await
+        .assert_successful()
+        .assert_output_contains(&format!("would renew {SHOP}"));
+    app.command("shopkit:refresh-tokens --days 100")
+        .await
+        .assert_successful()
+        .assert_output_contains(&format!("renewed {SHOP}"));
+    assert_eq!(fake.refreshes(), 1, "the cached token was renewed");
+    app.command("shopkit:migrate-tokens").await.assert_successful().assert_output_contains(&format!("skipped {SHOP}"));
 }

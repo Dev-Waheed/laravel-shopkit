@@ -4,7 +4,7 @@ use laravel::console::{Console, command};
 use laravel::container::Inject;
 use laravel::db::{self, col};
 use shopkit_core::shop::ShopDomain;
-use shopkit_core::webhooks::{WebhookSubscription, is_valid_topic, toml_snippet_for, topics};
+use shopkit_core::webhooks::{is_valid_topic, toml_snippet_for, topics};
 
 use crate::jobs::{MigrateShopToken, RenewShopToken};
 use crate::service::ShopKit;
@@ -105,12 +105,16 @@ pub async fn migrate_tokens(
     console: &mut Console,
     shopkit: Inject<ShopKit>,
 ) -> laravel::Result<u8> {
-    let mut query = db::table("shopkit_offline_tokens").filter(col("access_expires_at").is_null());
-    if let Some(shop) = &shop {
-        let shop = ShopDomain::parse(shop).map_err(|e| laravel::abort_with(422, e.to_string()))?;
-        query = query.filter(col("shop_domain").eq(shop.as_str()));
-    }
-    let shops: Vec<String> = query.pluck("shop_domain").await?;
+    let shops: Vec<String> = if uses_cache_store(&shopkit) {
+        installed_shops(shop.as_deref()).await?
+    } else {
+        let mut query = db::table("shopkit_offline_tokens").filter(col("access_expires_at").is_null());
+        if let Some(shop) = &shop {
+            let shop = ShopDomain::parse(shop).map_err(|e| laravel::abort_with(422, e.to_string()))?;
+            query = query.filter(col("shop_domain").eq(shop.as_str()));
+        }
+        query.pluck("shop_domain").await?
+    };
     if shops.is_empty() {
         console.info("Every shop already has an expiring token.");
         return Ok(0);
@@ -259,13 +263,17 @@ pub async fn refresh_tokens(
 ) -> laravel::Result<u8> {
     let days = days.unwrap_or(shopkit.settings().renewal_days).max(1);
     let cutoff = crate::clock::unix_now() + days * 86_400;
-    let mut query = db::table("shopkit_offline_tokens")
-        .filter(col("refresh_expires_at").is_not_null() & col("refresh_expires_at").le(cutoff));
-    if let Some(shop) = &shop {
-        let shop = ShopDomain::parse(shop).map_err(|e| laravel::abort_with(422, e.to_string()))?;
-        query = query.filter(col("shop_domain").eq(shop.as_str()));
-    }
-    let shops: Vec<String> = query.pluck("shop_domain").await?;
+    let shops: Vec<String> = if uses_cache_store(&shopkit) {
+        installed_shops(shop.as_deref()).await?
+    } else {
+        let mut query = db::table("shopkit_offline_tokens")
+            .filter(col("refresh_expires_at").is_not_null() & col("refresh_expires_at").le(cutoff));
+        if let Some(shop) = &shop {
+            let shop = ShopDomain::parse(shop).map_err(|e| laravel::abort_with(422, e.to_string()))?;
+            query = query.filter(col("shop_domain").eq(shop.as_str()));
+        }
+        query.pluck("shop_domain").await?
+    };
     if shops.is_empty() {
         console.info(format!("No refresh tokens expire within {days} days."));
         return Ok(0);
@@ -292,6 +300,23 @@ pub async fn refresh_tokens(
     Ok(u8::from(failures > 0))
 }
 
+/// Whether tokens live in the Laravel cache (`SHOPKIT_TOKEN_STORE=cache`), where they
+/// cannot be queried. The token commands then go through every installed shop and let
+/// the token manager skip the ones with nothing to do.
+fn uses_cache_store(shopkit: &ShopKit) -> bool {
+    shopkit.settings().token_store.trim() == "cache"
+}
+
+/// Installed shops from `shopkit_shops`, or just `only` when given.
+async fn installed_shops(only: Option<&str>) -> laravel::Result<Vec<String>> {
+    let mut query = db::table("shopkit_shops").filter(col("status").eq("installed"));
+    if let Some(shop) = only {
+        let shop = ShopDomain::parse(shop).map_err(|e| laravel::abort_with(422, e.to_string()))?;
+        query = query.filter(col("domain").eq(shop.as_str()));
+    }
+    query.pluck("domain").await
+}
+
 /// `/api/<prefix>/webhooks`, the `uri` for shopify.app.toml.
 fn webhook_endpoint(shopkit: &ShopKit) -> String {
     format!("/api{}", crate::routes::webhook_path(&shopkit.settings().route_prefix))
@@ -299,12 +324,7 @@ fn webhook_endpoint(shopkit: &ShopKit) -> String {
 
 /// Topics registered per shop with `register_webhooks` or `SHOPKIT_WEBHOOKS`.
 fn per_shop_topics(shopkit: &ShopKit) -> Vec<String> {
-    shopkit
-        .hooks
-        .register_topics
-        .iter()
-        .map(|spec| WebhookSubscription::from(spec).topic.to_ascii_lowercase())
-        .collect()
+    shopkit.hooks.register_topics.iter().map(|subscription| subscription.topic.to_ascii_lowercase()).collect()
 }
 
 /// Topics with an `on_webhook` handler that belong in shopify.app.toml.

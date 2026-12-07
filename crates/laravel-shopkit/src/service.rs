@@ -82,7 +82,7 @@ pub struct Hooks {
     pub(crate) installed: Vec<InstallHandler>,
     pub(crate) login: Vec<InstallHandler>,
     pub(crate) plan_changed: Vec<PlanHandler>,
-    pub(crate) register_topics: Vec<String>,
+    pub(crate) register_topics: Vec<shopkit_core::webhooks::WebhookSubscription>,
     pub(crate) schedule_renewal: bool,
     pub(crate) web_pixel: Option<Value>,
     pub(crate) login_page: Option<LoginPage>,

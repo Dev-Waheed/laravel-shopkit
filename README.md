@@ -108,7 +108,7 @@ pub async fn products(shop: VerifiedShop) -> laravel::Result<Json<serde_json::Va
 
 **Extensions.** `ExtensionRequest` for admin, checkout, customer account and POS UI extensions, with CORS · theme app extension embed status, editor deep links and app metafields · web pixels on install · Flow actions and triggers · Functions helpers.
 
-**Also.** App proxy verification (`AppProxy`) · `shopkit:doctor` (with the `[network_access]` block Shopify now asks for) · `shopkit:remove-script-tags` · hooks for every lifecycle event · `shopkit-testing` with `FakeShopify`.
+**Also.** App proxy verification (`AppProxy`) · `shopkit:doctor` (with the `[network_access]` block Shopify now asks for, and checks of the webhook subscriptions in `shopify.app.toml`) · `shopkit:make-webhook` · `shopkit:remove-script-tags` · hooks for every lifecycle event · `shopkit-testing` with `FakeShopify`.
 
 </details>
 
