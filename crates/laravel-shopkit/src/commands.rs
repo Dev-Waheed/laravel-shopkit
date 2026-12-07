@@ -4,14 +4,20 @@ use laravel::console::{Console, command};
 use laravel::container::Inject;
 use laravel::db::{self, col};
 use shopkit_core::shop::ShopDomain;
-use shopkit_core::webhooks::toml_snippet;
+use shopkit_core::webhooks::{WebhookSubscription, is_valid_topic, toml_snippet_for, topics};
 
 use crate::jobs::{MigrateShopToken, RenewShopToken};
 use crate::service::ShopKit;
 
-/// Check ShopKit's settings and print what to put in shopify.app.toml.
+/// Check ShopKit's settings and shopify.app.toml, and print what to put in shopify.app.toml.
 #[command("shopkit:doctor")]
-pub async fn doctor(console: &mut Console, shopkit: Inject<ShopKit>) -> laravel::Result<u8> {
+pub async fn doctor(
+    /// Folder with shopify.app.toml and shopify.app.*.toml (default: the working directory).
+    #[arg(long, default_value = ".")]
+    dir: String,
+    console: &mut Console,
+    shopkit: Inject<ShopKit>,
+) -> laravel::Result<u8> {
     let config = shopkit.app_config();
     let mut problems = config.problems();
     if shopkit.settings().app_handle.is_empty() {
@@ -40,9 +46,26 @@ pub async fn doctor(console: &mut Console, shopkit: Inject<ShopKit>) -> laravel:
         Ok(None) => console.line("App-only tokens: off (run `shopkit:app-key` so shops survive a lost refresh token)"),
         Err(error) => problems.push(format!("SHOPIFY_APP_PRIVATE_KEY: {error}")),
     }
+    let per_shop = per_shop_topics(&shopkit);
+    let handled = toml_topics(&shopkit, &per_shop);
+    for topic in [topics::CUSTOMERS_DATA_REQUEST, topics::CUSTOMERS_REDACT] {
+        if !shopkit.hooks.has_webhook_handler(topic) {
+            console.warn(format!(
+                "No on_webhook handler for {topic}: ShopKit answers 200 and does nothing. \
+                 Add one that looks up or deletes the customer's data (App Store review checks it)."
+            ));
+        }
+    }
+    for warning in app_toml_warnings(std::path::Path::new(&dir), &handled, &per_shop) {
+        console.warn(warning);
+    }
     console.line("");
-    console.line("Add this to shopify.app.toml:");
-    console.line(toml_snippet(&config.api_version, &shopkit.webhook_url()));
+    console.line("Add this to shopify.app.toml (`uri` is relative to application_url):");
+    console.line(toml_snippet_for(
+        &config.api_version,
+        &webhook_endpoint(&shopkit),
+        handled.iter().map(String::as_str),
+    ));
     let host = config.app_url.host_str().unwrap_or("app.example.com");
     console.line(format!(
         "# Required from December 8, 2026 for public apps with a theme app extension, an app\n\
@@ -267,4 +290,203 @@ pub async fn refresh_tokens(
         }
     }
     Ok(u8::from(failures > 0))
+}
+
+/// `/api/<prefix>/webhooks`, the `uri` for shopify.app.toml.
+fn webhook_endpoint(shopkit: &ShopKit) -> String {
+    format!("/api{}", crate::routes::webhook_path(&shopkit.settings().route_prefix))
+}
+
+/// Topics registered per shop with `register_webhooks` or `SHOPKIT_WEBHOOKS`.
+fn per_shop_topics(shopkit: &ShopKit) -> Vec<String> {
+    shopkit
+        .hooks
+        .register_topics
+        .iter()
+        .map(|spec| WebhookSubscription::from(spec).topic.to_ascii_lowercase())
+        .collect()
+}
+
+/// Topics with an `on_webhook` handler that belong in shopify.app.toml.
+fn toml_topics(shopkit: &ShopKit, per_shop: &[String]) -> Vec<String> {
+    let mut handled: Vec<String> = shopkit.hooks.webhooks.keys().filter(|t| !per_shop.contains(t)).cloned().collect();
+    handled.sort();
+    handled
+}
+
+/// What is missing from the `shopify.app.toml` and `shopify.app.*.toml` files in `dir`.
+fn app_toml_warnings(dir: &std::path::Path, handled: &[String], per_shop: &[String]) -> Vec<String> {
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .filter_map(|entry| entry.ok().map(|e| e.path()))
+                .filter(|path| {
+                    path.file_name().and_then(|n| n.to_str()).is_some_and(|name| {
+                        name == "shopify.app.toml" || (name.starts_with("shopify.app.") && name.ends_with(".toml"))
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if files.is_empty() {
+        return vec![format!(
+            "No shopify.app.toml in {}: Shopify sends app/uninstalled and the privacy topics only to apps \
+             that subscribe there. Add the block below.",
+            dir.display()
+        )];
+    }
+    files.sort();
+    files
+        .iter()
+        .flat_map(|path| {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("shopify.app.toml");
+            match std::fs::read_to_string(path) {
+                Ok(text) => check_app_toml(name, &text, handled, per_shop),
+                Err(error) => vec![format!("{name}: could not read it ({error})")],
+            }
+        })
+        .collect()
+}
+
+#[derive(serde::Deserialize, Default)]
+struct AppToml {
+    #[serde(default)]
+    webhooks: WebhooksSection,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct WebhooksSection {
+    #[serde(default)]
+    subscriptions: Vec<SubscriptionBlock>,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct SubscriptionBlock {
+    #[serde(default)]
+    topics: Vec<String>,
+    #[serde(default)]
+    compliance_topics: Vec<String>,
+}
+
+/// Checks one app configuration file's webhook subscriptions.
+fn check_app_toml(name: &str, text: &str, handled: &[String], per_shop: &[String]) -> Vec<String> {
+    let config: AppToml = match toml::from_str(text) {
+        Ok(config) => config,
+        Err(error) => return vec![format!("{name}: not valid TOML ({})", error.message())],
+    };
+    let normalize = |t: &String| t.trim().to_ascii_lowercase();
+    let subscribed: Vec<String> =
+        config.webhooks.subscriptions.iter().flat_map(|s| s.topics.iter().map(normalize)).collect();
+    let compliance: Vec<String> =
+        config.webhooks.subscriptions.iter().flat_map(|s| s.compliance_topics.iter().map(normalize)).collect();
+    let mut warnings = Vec::new();
+    let uninstalled = topics::APP_UNINSTALLED.to_owned();
+    if !subscribed.contains(&uninstalled) && !per_shop.contains(&uninstalled) {
+        warnings.push(format!(
+            "{name}: app/uninstalled is not subscribed, so uninstalls never reach the app and its tokens stay stored"
+        ));
+    }
+    let missing: Vec<&str> = topics::COMPLIANCE.into_iter().filter(|t| !compliance.iter().any(|c| c == t)).collect();
+    if !missing.is_empty() {
+        warnings.push(format!("{name}: compliance_topics is missing {}", missing.join(", ")));
+    }
+    let unsubscribed: Vec<&str> = handled
+        .iter()
+        .filter(|t| !topics::COMPLIANCE.contains(&t.as_str()) && !subscribed.contains(t))
+        .map(String::as_str)
+        .collect();
+    if !unsubscribed.is_empty() {
+        warnings.push(format!(
+            "{name}: no subscription for {}, which has an on_webhook handler, so it never runs",
+            unsubscribed.join(", ")
+        ));
+    }
+    warnings
+}
+
+/// Print an `on_webhook` handler and the shopify.app.toml lines for a webhook topic.
+/// Writes no files: paste the output where it belongs.
+#[command("shopkit:make-webhook")]
+pub async fn make_webhook(
+    /// The topic, such as orders/create or customers/redact.
+    topic: String,
+    console: &mut Console,
+    shopkit: Inject<ShopKit>,
+) -> laravel::Result<u8> {
+    let topic = topic.trim().to_owned();
+    if !is_valid_topic(&topic) {
+        console.error(format!(
+            "`{topic}` is not a webhook topic. Use the lowercase name, such as orders/create or \
+             customer.tags_added (https://shopify.dev/docs/api/webhooks)."
+        ));
+        return Ok(1);
+    }
+    let key = if topics::COMPLIANCE.contains(&topic.as_str()) { "compliance_topics" } else { "topics" };
+    console.line("// src/app.rs, on ShopKitServiceProvider::new():");
+    console.line(format!(
+        r#".on_webhook("{topic}", async |event| {{
+    // Runs in a queued job. `event.shop` is verified; `event.payload` is the JSON body.
+    // Call the Admin API with `event.admin().await?`.
+    tracing::info!(shop = %event.shop, webhook_id = %event.webhook_id, "{topic}");
+    Ok(())
+}})"#
+    ));
+    console.line("");
+    console.line("# shopify.app.toml, then run `shopify app deploy`:");
+    console
+        .line(format!("[[webhooks.subscriptions]]\n{key} = [\"{topic}\"]\nuri = \"{}\"", webhook_endpoint(&shopkit)));
+    Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_app_toml;
+
+    const FULL: &str = r#"
+client_id = "abc"
+[webhooks]
+api_version = "2026-10"
+
+[[webhooks.subscriptions]]
+topics = ["app/uninstalled", "orders/create"]
+uri = "/api/shopkit/webhooks"
+
+[[webhooks.subscriptions]]
+compliance_topics = ["customers/data_request", "customers/redact", "shop/redact"]
+uri = "/api/shopkit/webhooks"
+"#;
+
+    #[test]
+    fn a_complete_file_has_no_warnings() {
+        assert!(check_app_toml("shopify.app.toml", FULL, &["orders/create".to_owned()], &[]).is_empty());
+    }
+
+    #[test]
+    fn missing_uninstall_compliance_and_handled_topics_are_reported() {
+        let text = r#"
+[[webhooks.subscriptions]]
+topics = ["products/update"]
+uri = "/api/shopkit/webhooks"
+
+[[webhooks.subscriptions]]
+compliance_topics = ["shop/redact"]
+uri = "/api/shopkit/webhooks"
+"#;
+        let handled = ["orders/create".to_owned(), "customers/redact".to_owned(), "products/update".to_owned()];
+        let warnings = check_app_toml("shopify.app.staging.toml", text, &handled, &[]);
+        assert_eq!(warnings.len(), 3, "{warnings:?}");
+        assert!(warnings[0].starts_with("shopify.app.staging.toml: app/uninstalled is not subscribed"));
+        assert!(warnings[1].ends_with("missing customers/data_request, customers/redact"), "{}", warnings[1]);
+        assert!(warnings[2].contains("no subscription for orders/create,"), "{}", warnings[2]);
+    }
+
+    #[test]
+    fn per_shop_uninstall_and_bad_toml() {
+        let text = "[[webhooks.subscriptions]]\ncompliance_topics = [\"customers/data_request\", \"customers/redact\", \"shop/redact\"]\n";
+        assert!(check_app_toml("a", text, &[], &["app/uninstalled".to_owned()]).is_empty());
+        let empty = check_app_toml("a", "", &[], &[]);
+        assert_eq!(empty.len(), 2, "{empty:?}");
+        let broken = check_app_toml("a", "[webhooks", &[], &[]);
+        assert!(broken[0].starts_with("a: not valid TOML"), "{broken:?}");
+    }
 }

@@ -96,10 +96,26 @@ pub async fn receive_webhook(shopkit: Inject<ShopKit>, headers: HeaderMap, body:
             tracing::error!(%error, topic = %webhook.topic, "could not queue the webhook");
             return failed(&webhook).await;
         }
-    } else if let Err(error) = mark_receipt(&webhook.webhook_id, "processed").await {
-        tracing::warn!(%error, "could not mark a webhook receipt");
+    } else {
+        if is_customer_privacy_topic(&webhook.topic) {
+            tracing::warn!(
+                topic = %webhook.topic,
+                shop = %webhook.shop,
+                "no on_webhook handler for a mandatory privacy topic; answered 200 but nothing was done"
+            );
+        }
+        if let Err(error) = mark_receipt(&webhook.webhook_id, "processed").await {
+            tracing::warn!(%error, "could not mark a webhook receipt");
+        }
     }
     StatusCode::OK.into_response()
+}
+
+/// `customers/data_request` and `customers/redact` need the app's own handler: ShopKit
+/// keeps no customer data, so it cannot answer them itself.
+pub(crate) fn is_customer_privacy_topic(topic: &str) -> bool {
+    let topic = topic.to_ascii_lowercase();
+    topic == topics::CUSTOMERS_DATA_REQUEST || topic == topics::CUSTOMERS_REDACT
 }
 
 /// Answers `500` so Shopify retries, and lets the retry through the duplicate check.

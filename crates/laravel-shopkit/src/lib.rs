@@ -15,7 +15,7 @@
 //! - [`AppProxy`] for signed storefront requests, [`SingleStore`] for custom apps.
 //! - Hooks for install, uninstall, login, plan changes and any webhook topic.
 //! - [`welcome`]: a starter home page that shows ShopKit is installed and working.
-//! - `shopkit:doctor`, `shopkit:migrate-tokens`, `shopkit:recover-token` and `shopkit:refresh-tokens` commands.
+//! - `shopkit:doctor`, `shopkit:make-webhook`, `shopkit:migrate-tokens`, `shopkit:recover-token` and `shopkit:refresh-tokens` commands.
 //!
 //! Guides: <https://github.com/Dev-Waheed/laravel-shopkit/tree/main/docs>
 //!
