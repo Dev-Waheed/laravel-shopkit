@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Gap fixes
+
+- GraphQL pagination: `GraphqlRequest::paginate(connection, max_pages)` follows `pageInfo { hasNextPage endCursor }` through an `$after` variable and returns `Paginated { nodes, next_cursor }` (`nodes` or `edges { node }`; `next_cursor` to resume when the page limit stops it).
+- Typed GraphQL: `GraphqlRequest::send_as::<T>()` and `GraphqlResponse::data_as::<T>()`; a mismatch is the new `GraphqlError::Decode`.
+- Bulk operations (`shopkit_core::bulk`): `start_bulk_mutation` (staged JSONL upload, then `bulkOperationRunMutation`), `bulk_operation` (status, error code, counts, `url` and `partialDataUrl`), `wait_for_bulk_operation`, `cancel_bulk_operation`, and `bulk_results`, which streams the JSONL result one line at a time. `start_bulk_query` and `bulk_result_url` moved to the same module (same API).
+- Transport retries: a GraphQL query, or a REST `GET`, that could not reach Shopify (connection error) is retried twice after a short pause. Mutations and REST writes are not; opt a mutation in with `.retry_transport_errors(true)`.
+- `X-Shopify-API-Deprecated-Reason` on GraphQL and REST responses is logged as a `tracing` warning once per API version and reason.
+
 ### Second parity pass (September to December 2026) and Shopify platform changes
 
 #### Added
