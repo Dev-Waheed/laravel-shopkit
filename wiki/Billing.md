@@ -167,6 +167,15 @@ ShopKitServiceProvider::new()
 
 When a merchant opens the app without an active charge (and is not grandfathered or on free access), `EmbeddedPage` creates a `Pro` charge and sends them to Shopify's confirmation screen. Once they approve, the app loads normally.
 
+## Cancelling a subscription
+
+```rust
+let cancelled = shopkit::core::billing::cancel_subscription(admin, &subscription_id, true).await?;
+assert_eq!(cancelled.status, "CANCELLED");
+```
+
+`subscription_id` is the subscription's global ID or its numeric charge ID. Pass `true` to credit the merchant for the rest of the billing period. It needs no feature flag: it works for Billing API subscriptions, including ones created before a move to App Pricing. App Pricing merchants change or cancel their plan on Shopify's plan page.
+
 ## Grandfathered shops
 
 Let particular shops use the app without a plan, such as early customers:

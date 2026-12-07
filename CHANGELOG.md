@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Gap fixes
+
+- Storefront API (`shopkit_core::storefront`): `create_token`, `list_tokens`, `ensure_token` and `delete_token` manage a shop's Storefront access tokens through the Admin API, and `StorefrontClient` queries `https://{shop}/api/{version}/graphql.json` with `X-Shopify-Storefront-Access-Token`. Tokens stay in `Secret`.
+- Access scopes (`shopkit_core::scopes`): `granted` reads `currentAppInstallation.accessScopes`, `missing`/`missing_from` compare them with the scopes you need (a `write_` scope covers its `read_` scope), and `revoke` gives optional scopes back with `appRevokeAccessScopes`. Requesting optional scopes stays in App Bridge (`shopify.scopes.request`).
+- `billing::cancel_subscription(admin, id, prorate)` cancels a subscription with `appSubscriptionCancel` and returns it with its new status.
+- Metafields and metaobjects (`shopkit_core::metafields`): `set_metafields` for any owner, `delete_metafields`, `upsert_metaobject` and `metaobject_by_handle`. `userErrors` come back as `GraphqlError::Errors`.
+- `TokenManager::app_only_token` without an app key now fails with `TokenError::AppKeyMissing`, whose message points to `shopkit:app-key` and `SHOPIFY_APP_KEY_ID`, instead of `ReauthorizationRequired` and its misleading "refresh token" message. The automatic fallback behaves as before.
+
 ### Second parity pass (September to December 2026) and Shopify platform changes
 
 #### Added

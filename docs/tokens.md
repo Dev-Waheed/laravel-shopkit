@@ -58,6 +58,8 @@ let on_fallback = shopkit.tokens().is_app_only(&shop);
 
 ShopKit signs with ES256 (P-256). Application-only tokens cover the GraphQL Admin API.
 
+Without an app key, `app_only_token` fails with `TokenError::AppKeyMissing`, a server setting to fix, not a merchant problem. The automatic fallback is simply off then, and a dead refresh token still gives `ReauthorizationRequired`.
+
 ### Renewing dormant shops
 
 `shopkit:refresh-tokens` renews refresh tokens that expire within `SHOPKIT_RENEWAL_DAYS` days (14):
