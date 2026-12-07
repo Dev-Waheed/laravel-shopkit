@@ -31,7 +31,8 @@ url.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
-shopkit-testing.workspace = true
+# Path only, so `cargo publish` drops it: shopkit-testing depends on shopkit-core.
+shopkit-testing = { path = "../shopkit-testing" }
 tokio.workspace = true
 
 [lints]

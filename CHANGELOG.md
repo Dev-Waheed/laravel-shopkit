@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-08
+
+The first release on crates.io. It ships everything in this section and in "Initial build" below.
+
 ### Gap fixes
 
 - `shopkit::app_bridge_head(api_key)` and `EmbeddedPage::app_bridge_head()`: the `shopify-api-key` meta tag (HTML-escaped, the shop's own client ID) and the App Bridge script; `APP_BRIDGE_SCRIPT` and `POLARIS_SCRIPT` (`polaris-2.js`). The bounce page and the welcome page use them. The frontend guide shows the Inertia root view.
@@ -76,7 +80,7 @@ Parity with the laravel-shopify fixes announced between November 4 and December 
 ### Changed
 - `PlanCheck` has a new variant; exhaustive matches on it need a `Frozen` arm.
 
-## [0.1.0] - unreleased
+## Initial build (part of 0.1.0)
 
 ### Added
 - `shopkit-core`: shop domains, session-token verification, token exchange, expiring offline tokens with single-flight refresh, legacy token migration, webhook/OAuth/app-proxy signatures, webhook verification and dedupe, cost-aware GraphQL Admin client with bulk queries, App Pricing plan checks, legacy Billing API behind `legacy-billing`.
