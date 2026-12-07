@@ -8,6 +8,7 @@
 use laravel::axum::response::Html;
 use laravel::container::Inject;
 
+use crate::app_bridge::app_bridge_head;
 use crate::extract::{EmbeddedPage, escape_html};
 use crate::routes::webhook_path;
 use crate::service::ShopKit;
@@ -18,7 +19,11 @@ pub async fn welcome(page: EmbeddedPage, shopkit: Inject<ShopKit>) -> laravel::R
 }
 
 /// The starter page with App Bridge navigation links, given as `(label, path)` pairs.
-pub async fn welcome_page(page: &EmbeddedPage, shopkit: &ShopKit, nav: &[(&str, &str)]) -> laravel::Result<Html<String>> {
+pub async fn welcome_page(
+    page: &EmbeddedPage,
+    shopkit: &ShopKit,
+    nav: &[(&str, &str)],
+) -> laravel::Result<Html<String>> {
     let shop = page.shop.shop();
     let token = shopkit.tokens().fresh_offline(shop).await?;
     let status = crate::shops::status(shop).await?.unwrap_or_else(|| "installed".to_owned());
@@ -45,7 +50,11 @@ pub async fn welcome_page(page: &EmbeddedPage, shopkit: &ShopKit, nav: &[(&str, 
     ];
     let rows: String = rows
         .iter()
-        .map(|(label, value)| format!("<s-table-row><s-table-cell>{label}</s-table-cell><s-table-cell>{value}</s-table-cell></s-table-row>"))
+        .map(|(label, value)| {
+            format!(
+                "<s-table-row><s-table-cell>{label}</s-table-cell><s-table-cell>{value}</s-table-cell></s-table-row>"
+            )
+        })
         .collect();
 
     Ok(Html(format!(
@@ -54,8 +63,7 @@ pub async fn welcome_page(page: &EmbeddedPage, shopkit: &ShopKit, nav: &[(&str, 
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="shopify-api-key" content="{key}">
-<script src="https://cdn.shopify.com/shopifycloud/app-bridge.js"></script>
+{head}
 <script src="https://cdn.shopify.com/shopifycloud/polaris.js"></script>
 </head>
 <body>
@@ -74,7 +82,7 @@ pub async fn welcome_page(page: &EmbeddedPage, shopkit: &ShopKit, nav: &[(&str, 
 </s-page>
 </body>
 </html>"#,
-        key = escape_html(config.client_id_for(shop)),
+        head = app_bridge_head(config.client_id_for(shop)),
         shop = escape_html(shop.as_str()),
     )))
 }

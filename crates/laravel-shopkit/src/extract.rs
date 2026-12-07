@@ -148,6 +148,18 @@ impl VerifiedShop {
         shopkit.manager.online(&self.claims, self.session_token.expose()).await
     }
 
+    /// A GraphQL and REST Admin API client that acts as the staff member, using their
+    /// online token (exchanged on first use). Calls are limited to what both the app and
+    /// that staff member may do. The online token is not refreshed by the client: get a
+    /// new one per request, as here.
+    pub async fn admin_online(&self) -> Result<AdminClient, TokenError> {
+        let shopkit = laravel::resolve::<ShopKit>()
+            .await
+            .map_err(|e| TokenError::Store(shopkit_core::tokens::StoreError::msg(e.to_string())))?;
+        let token = shopkit.manager.online(&self.claims, self.session_token.expose()).await?;
+        Ok(shopkit.admin_with_token(self.shop(), token.access_token))
+    }
+
     async fn from_token(parts: &Parts, pairs: &[(String, String)], token: &str) -> Result<Self, Response> {
         let shopkit = service().await?;
         let claims = shopkit.app_config().verify_session_token(token, unix_now()).map_err(|reason| {
@@ -272,13 +284,8 @@ fn bounce(parts: &Parts, shopkit: &ShopKit) -> Response {
 /// `shopify-reload` parameter of the page URL itself.
 pub(crate) fn bounce_page(api_key: &str) -> Response {
     let html = format!(
-        r#"<!DOCTYPE html>
-<html><head>
-<meta charset="utf-8">
-<meta name="shopify-api-key" content="{key}">
-<script src="https://cdn.shopify.com/shopifycloud/app-bridge.js"></script>
-</head><body></body></html>"#,
-        key = escape_html(api_key),
+        "<!DOCTYPE html>\n<html><head>\n<meta charset=\"utf-8\">\n{}\n</head><body></body></html>",
+        crate::app_bridge::app_bridge_head(api_key)
     );
     let mut response = Html(html).into_response();
     response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -357,6 +364,21 @@ impl AppProxy {
     pub async fn admin(&self) -> laravel::Result<AdminClient> {
         Ok(laravel::resolve::<ShopKit>().await?.admin_for_installed(&self.shop))
     }
+}
+
+/// An app proxy answer that Shopify renders as Liquid inside the store's theme
+/// (`Content-Type: application/liquid`). Escape anything a customer supplied before
+/// putting it in `body`: Liquid in it would run in the storefront.
+///
+/// Source: <https://shopify.dev/docs/apps/build/online-store/app-proxies>
+///
+/// ```ignore
+/// pub async fn reviews(_proxy: AppProxy) -> Response {
+///     shopkit::liquid("<h1>Reviews for {{ shop.name }}</h1>")
+/// }
+/// ```
+pub fn liquid(body: impl Into<String>) -> Response {
+    ([(header::CONTENT_TYPE, HeaderValue::from_static("application/liquid"))], body.into()).into_response()
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for AppProxy {
